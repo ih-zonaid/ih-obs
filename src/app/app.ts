@@ -45,6 +45,8 @@ import {
   DEFAULT_RULES,
   HIGHLIGHT_COLOR,
   INK_COLOR,
+  TEXT_COLOR,
+  TEXT_WEIGHT,
   containsMark,
   containsSpan,
   frames,
@@ -57,6 +59,7 @@ import {
   isFrame,
   isGrouped,
   isInk,
+  isText,
   isMark,
   markKind,
   moveQuadEdge,
@@ -1338,6 +1341,8 @@ export class App {
       onCardOpen: (id, rect) => this.openInlineRating(id, rect),
       onPendingContext: (x, y) => this.openPendingLineMenu(x, y),
       onLineContext: (x, y) => this.openLineSettings(x, y),
+      onTextDraft: (span, x, y) => this.openTextEditor(null, span, x, y),
+      onTextEdit: (id, x, y) => this.openTextEditor(id, null, x, y),
       ownerFor: (geom) => this.resolveOwner(geom),
       ownerLabel: (owner) => this.ownerLabel(owner),
       hasNote: (id) => this.hasNote(id),
@@ -1438,7 +1443,8 @@ export class App {
       }
     } else {
       // Ink moves as a whole; resizing a stroke would have to scale its path,
-      // which the minimal pen does not support yet.
+      // which the minimal pen does not support yet. A textbox is just a box, so
+      // it resizes normally and only the font keeps its own size.
       const mark = this.markById(this.activeId);
       if (mark && isInk(mark)) return { span, handles: [], axis: "both" };
     }
@@ -1760,7 +1766,14 @@ export class App {
     const mark = this.markById(id);
     if (!mark) return;
     const ink = isInk(mark);
-    const kindLabel = ink ? "Ink" : markKind(mark) === "highlight" ? "Highlight" : "Occlusion";
+    const text = isText(mark);
+    const kindLabel = ink
+      ? "Ink"
+      : text
+        ? "Text"
+        : markKind(mark) === "highlight"
+          ? "Highlight"
+          : "Occlusion";
     const ownerBox = mark.owner !== PAGE_OWNER ? this.boxById(mark.owner) : undefined;
     const ownerName = ownerBox ? this.boxText(ownerBox) : "page";
     const grouped = isGrouped(this.marks(), mark);
@@ -1772,20 +1785,31 @@ export class App {
         hint: ink ? "move" : "move · resize",
         onSelect: () => this.selectEntry(id, "mark")
       },
-      {
+    ];
+    // A textbox is content, not a cover: it never hides anything, so Reveal is
+    // meaningless and editing the body replaces it.
+    if (text) {
+      items.push({
+        label: "Edit text…",
+        onSelect: () => this.openTextEditor(id, null, clientX, clientY)
+      });
+    } else {
+      items.push({
         label: mark.revealed ? "Hide" : "Reveal",
         onSelect: () => {
           this.overlay?.reveal(id, !mark.revealed);
           void this.persist();
         }
-      },
+      });
+    }
+    items.push(
       ...this.noteMenuItems("mark", id, clientX, clientY),
       {
         label: mark.cue ? "Edit cue…" : "Add cue…",
         hint: "card question side",
         onSelect: () => this.openCueEditor(id, { x: clientX, y: clientY })
       }
-    ];
+    );
     // Grouping: a plain mark can join the last swipe's group (the fast path) or
     // merge with the currently selected mark; a grouped mark can leave or be
     // dissolved. These are what make a mis-grouped line fixable.
@@ -1821,7 +1845,8 @@ export class App {
       });
     }
     // Ink is a stroke, not a cover; it cannot be flipped to occlusion/highlight.
-    if (!ink) {
+    // A textbox is content the same way.
+    if (!ink && !text) {
       items.push({
         label: markKind(mark) === "occlusion" ? "Convert to highlight" : "Convert to occlusion",
         hint: grouped ? "whole group" : undefined,
@@ -1894,7 +1919,7 @@ export class App {
       });
     }
     // Ink is not an answer surface, so it cannot become a flashcard.
-    if (!ink) items.push("separator", ...this.cardMenuItems(mark));
+    if (!ink && !text) items.push("separator", ...this.cardMenuItems(mark));
     items.push({
       label: grouped ? "Remove this line only" : "Remove",
       danger: true,
@@ -1914,6 +1939,7 @@ export class App {
   // reaches it.
   private markKindWord(mark: Mark): string {
     if (isInk(mark)) return "ink";
+    if (isText(mark)) return "text";
     return markKind(mark) === "highlight" ? "highlight" : "occlusion";
   }
 
@@ -2118,7 +2144,7 @@ export class App {
   // same answer is never authored twice.
   private openInlineRating(id: string, rect: DOMRect): void {
     const mark = this.markById(id);
-    if (!mark || isInk(mark)) return;
+    if (!mark || isInk(mark) || isText(mark)) return;
     const holder = groupMembers(this.marks(), mark).find(isCard) ?? mark;
     this.overlay?.reveal(holder.id, true);
     const previews = this.cardPreviews(holder.id);
@@ -2596,6 +2622,7 @@ export class App {
       const m = this.markById(target);
       if (!m) return "Mark";
       if (isInk(m)) return "Ink";
+      if (isText(m)) return "Text";
       return markKind(m) === "highlight" ? "Highlight" : "Occlusion";
     }
     if (kind === "group") return "Mark group";
@@ -2786,6 +2813,34 @@ export class App {
         void this.persist();
         this.overlay?.repaint();
       }
+    });
+  }
+
+  // The textbox editor. Reuses the note popover for its textarea/keyboard
+  // handling, but the body lands on the mark (`text`), not in the notes list.
+  // A new box is committed on save; an existing one is rewritten, and clearing
+  // it removes the box.
+  private openTextEditor(id: string | null, span: Span | null, x: number, y: number): void {
+    const existing = id ? this.markById(id) : undefined;
+    openNoteEditor({
+      title: existing ? "Text" : "New text",
+      initial: existing?.text ?? "",
+      path: this.currentPath ?? "",
+      anchor: { x, y },
+      placeholder: "type…  ⌘/Ctrl+Enter to save",
+      onSave: (body) => {
+        // Both paths fire the overlay's onChange, which persists.
+        if (existing) this.overlay?.updateText(existing.id, body);
+        else if (span) this.overlay?.commitText(span, body);
+      },
+      // Clearing an existing box's body removes it, matching the "clear to
+      // remove" rule notes use. A new box with no body is simply never made.
+      onDelete: existing
+        ? () => {
+            this.overlay?.remove(existing.id);
+            void this.dropReviewRows([existing.id]);
+          }
+        : undefined
     });
   }
 
@@ -3386,6 +3441,37 @@ export class App {
   private openToolMenu(action: string, clientX: number, clientY: number): void {
     if (action === "line") this.openLineSettings(clientX, clientY);
     else if (action === "ink") this.openInkMenu(clientX, clientY);
+    else if (action === "text") this.openTextMenu(clientX, clientY);
+  }
+
+  // Textbox options: colour quick-pick plus font sizes. Applies to future boxes;
+  // an existing box keeps its own colour, changeable from its mark menu.
+  private openTextMenu(clientX: number, clientY: number): void {
+    const style = this.overlay?.getTextStyle() ?? { color: TEXT_COLOR, weight: TEXT_WEIGHT };
+    const names = ["Blue", "Yellow", "Green", "Pink", "Purple"];
+    const items: ContextMenuEntry[] = [{ label: "Text color", disabled: true, onSelect: () => undefined }];
+    MARK_PALETTE.forEach((color, i) => {
+      items.push({
+        label: names[i] ?? color,
+        swatch: color,
+        checked: style.color === color,
+        onSelect: () => this.overlay?.setTextStyle(color)
+      });
+    });
+    items.push("separator", { label: "Font size", disabled: true, onSelect: () => undefined });
+    const sizes: [string, number][] = [
+      ["Small", 0.014],
+      ["Medium", 0.022],
+      ["Large", 0.036]
+    ];
+    for (const [label, weight] of sizes) {
+      items.push({
+        label,
+        checked: style.weight === weight,
+        onSelect: () => this.overlay?.setTextStyle(style.color, weight)
+      });
+    }
+    openContextMenu({ title: "Text", items }, clientX, clientY);
   }
 
   // Pen options: color quick-pick plus stroke sizes. Applies to future strokes.

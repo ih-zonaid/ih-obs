@@ -664,6 +664,28 @@ body.resizing { cursor: col-resize; user-select: none; }
 .ihobs-overlay.is-ink .ihobs-ink-layer > path,
 .ihobs-overlay.click-through .ihobs-ink-layer > path { pointer-events: none; }
 
+/* Textbox marks: content on the page, not a cover. Sized from the mark's span
+   and clipped rather than grown, so the stored geometry stays the truth. */
+.ihobs-text {
+  position: absolute;
+  z-index: 2;
+  padding: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow: hidden;
+  line-height: 1.25;
+  font-family: system-ui, sans-serif;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+}
+.ihobs-text.attached { outline: 1.5px dashed rgba(122, 162, 247, 0.75); outline-offset: 1px; }
+.ihobs-text.inspect { outline: 1.5px solid #ff9e64; outline-offset: 1px; }
+.ihobs-overlay.click-through .ihobs-text { pointer-events: none; }
+/* While the text tool is armed, clicking an existing box should start a new one
+   rather than open the old one. */
+.ihobs-overlay.is-text .ihobs-text { pointer-events: none; }
+
 .ihobs-region {
   position: absolute;
   border-radius: 3px;

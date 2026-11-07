@@ -4,9 +4,12 @@ import {
   INK_COLOR,
   INK_WEIGHT,
   PAGE_OWNER,
+  TEXT_COLOR,
+  TEXT_WEIGHT,
   groupMembers,
   isGrouped,
   isInk,
+  isText,
   markKind,
   newGroupId,
   newMarkId,
@@ -21,7 +24,7 @@ import {
 import type { Surface } from "../adapters/types";
 import { icon } from "../ui/icons";
 
-export type OverlayMode = "none" | "occlude" | "highlight" | "line" | "ink";
+export type OverlayMode = "none" | "occlude" | "highlight" | "line" | "ink" | "text";
 
 // A note pinned to a point on a page. The overlay only needs the id and where
 // it sits, so notes stay owned by the app (and its Notes panel).
@@ -48,6 +51,11 @@ export interface OverlayOptions {
   // one). Lets the caller open the line tool's settings, which is the only way
   // back once a default kind makes swipes commit immediately.
   onLineContext?(x: number, y: number): void;
+  // A textbox was drawn (its span) and needs content. The caller opens an
+  // editor anchored to the box and calls commitText/updateText with the result.
+  onTextDraft?(span: Span, x: number, y: number): void;
+  // Double-click on a committed textbox, so it can be re-edited in place.
+  onTextEdit?(id: string, x: number, y: number): void;
   // Resolves the owner for a freshly drawn mark. Explicit selection wins;
   // otherwise the caller falls back to containment, then page.
   ownerFor(span: Span): string;
@@ -121,6 +129,9 @@ export class Overlay {
   // strokes and pages, like the line tool's band height.
   private inkColor = INK_COLOR;
   private inkWeight = INK_WEIGHT;
+  // Textbox tool: color and font size, same sticky treatment as the pen.
+  private textColor = TEXT_COLOR;
+  private textWeight = TEXT_WEIGHT;
   // Line tool's default color per kind, set from its right-click menu and from
   // prefs on load. Kept separate so an occlusion swipe and a highlight swipe
   // each keep their own hue.
@@ -228,6 +239,7 @@ export class Overlay {
       layer.classList.toggle("is-drawing", mode !== "none");
       layer.classList.toggle("is-line", mode === "line");
       layer.classList.toggle("is-ink", mode === "ink");
+      layer.classList.toggle("is-text", mode === "text");
     }
     this.updateCursor();
   }
@@ -245,6 +257,10 @@ export class Overlay {
   // (hoverMove) is the honest cue, which is why it is kept.
   private updateCursor(): void {
     if (this.mode === "ink") {
+      for (const layer of this.layers.values()) layer.style.cursor = "crosshair";
+      return;
+    }
+    if (this.mode === "text") {
       for (const layer of this.layers.values()) layer.style.cursor = "crosshair";
       return;
     }
@@ -310,6 +326,17 @@ export class Overlay {
 
   getInkStyle(): { color: string; weight: number } {
     return { color: this.inkColor, weight: this.inkWeight };
+  }
+
+  // Textbox color/font size, set from the tool's right-click menu. Sticky for
+  // future boxes; existing boxes keep the values they were made with.
+  setTextStyle(color: string, weight?: number): void {
+    this.textColor = color;
+    if (weight !== undefined) this.textWeight = weight;
+  }
+
+  getTextStyle(): { color: string; weight: number } {
+    return { color: this.textColor, weight: this.textWeight };
   }
 
   // True while an uncommitted line draft is on the page. The context menu uses
@@ -441,7 +468,42 @@ export class Overlay {
     this.options.onChange(this.marks);
   }
 
-  // Live preview band while the line tool is armed but not yet swiping —
+  // Creates a textbox mark from a span and its body. An empty body is not an
+  // annotation, so nothing is pushed — the same rule notes follow.
+  commitText(span: Span, body: string): void {
+    const text = body.replace(/\s+$/, "");
+    if (!text.trim()) return;
+    const mark: Mark = {
+      kind: "mark",
+      id: newMarkId(),
+      tags: ["text"],
+      label: "",
+      spans: [span],
+      text,
+      color: this.textColor,
+      weight: this.textWeight,
+      owner: this.options.ownerFor(span) || PAGE_OWNER,
+      revealed: false
+    };
+    this.marks.push(mark);
+    this.paint();
+    this.options.onChange(this.marks);
+  }
+
+  // Rewrites a textbox's body. Clearing it removes the box, so "select all and
+  // delete" is a delete rather than an invisible empty mark.
+  updateText(id: string, body: string): void {
+    const mark = this.marks.find((m) => m.id === id && isText(m));
+    if (!mark) return;
+    const text = body.replace(/\s+$/, "");
+    if (!text.trim()) {
+      this.remove(id);
+      return;
+    }
+    mark.text = text;
+    this.paint();
+    this.options.onChange(this.marks);
+  }
   // shows which line height/row you're about to stamp before you commit.
   private hoverMove(layer: HTMLElement, clientX: number, clientY: number): void {
     if (this.mode !== "line") {
@@ -637,6 +699,24 @@ export class Overlay {
       top = Math.min(d.startY, y);
       width = Math.abs(x - d.startX);
       height = Math.abs(y - d.startY);
+    }
+
+    // A textbox needs content before it exists, so the drag only measures it.
+    // A bare click (no meaningful drag) gets a readable default box instead of
+    // being swallowed by the 4px guard below.
+    if (this.mode === "text") {
+      const span: Span =
+        width < 8 || height < 8
+          ? {
+              page: d.surface,
+              x: Math.min(1 - 0.32, Math.max(0, x / w)),
+              y: Math.min(1 - 0.06, Math.max(0, y / h)),
+              w: 0.32,
+              h: 0.06
+            }
+          : { page: d.surface, x: left / w, y: top / h, w: width / w, h: height / h };
+      this.options.onTextDraft?.(span, e.clientX, e.clientY);
+      return;
     }
 
     if (width < 4 || height < 4) {
@@ -861,6 +941,8 @@ export class Overlay {
       layer.querySelectorAll(".ihobs-note-pin").forEach((n) => n.remove());
       // Live ink is re-drawn too, so remove committed stroke paths as well.
       layer.querySelectorAll(".ihobs-ink-layer > path:not(.ihobs-ink-live)").forEach((n) => n.remove());
+      // Textboxes are re-drawn from the mark list on every paint.
+      layer.querySelectorAll(".ihobs-text").forEach((n) => n.remove());
     }
     // Group sizes once, so every member's tooltip can name the same group size
     // without an O(n²) scan per mark.
@@ -875,6 +957,10 @@ export class Overlay {
       if (!layer) continue;
       if (isInk(r)) {
         this.paintInk(layer, r);
+        continue;
+      }
+      if (isText(r)) {
+        this.paintText(layer, r);
         continue;
       }
       const { w, h } = this.surfaceSize(span.page);
@@ -1112,6 +1198,40 @@ export class Overlay {
       });
       svg.appendChild(el);
     }
+  }
+
+  // A committed textbox: a plain div with the body as text, sized and coloured
+  // from the mark. Font size follows the page width like ink's stroke width, so
+  // it scales with zoom exactly as a stroke does. The box clips overflow rather
+  // than growing, so the stored span stays the truth.
+  private paintText(layer: HTMLElement, r: Mark): void {
+    const span = r.spans[0];
+    if (!span || !r.text) return;
+    const { w, h } = this.surfaceSize(span.page);
+    const el = document.createElement("div");
+    el.className = `ihobs-text${r.owner !== PAGE_OWNER ? " attached" : ""}${
+      this.inspect ? " inspect" : ""
+    }`;
+    el.dataset.owner = r.owner;
+    el.textContent = r.text;
+    el.style.left = `${span.x * w}px`;
+    el.style.top = `${span.y * h}px`;
+    el.style.width = `${span.w * w}px`;
+    el.style.height = `${span.h * h}px`;
+    el.style.color = r.color ?? TEXT_COLOR;
+    el.style.fontSize = `${Math.max(6, (r.weight ?? TEXT_WEIGHT) * w)}px`;
+    el.title = r.text;
+    el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      this.options.onTextEdit?.(r.id, e.clientX, e.clientY);
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.options.onContext?.(r.id, e.clientX, e.clientY);
+    });
+    layer.appendChild(el);
   }
 
   destroy(): void {

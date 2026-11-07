@@ -67,6 +67,9 @@ const ICONS = {
   },
   "line-band": { body: '<path d="M3 9.5h18"/><path d="M3 14.5h18"/>' },
   pen: { body: '<path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 3 21l.5-4.5z"/><path d="m15 5 4 4"/>' },
+  "text-box": {
+    body: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7.5 9h9"/><path d="M12 9v7"/>'
+  },
   target: {
     body: '<circle cx="12" cy="12" r="7"/><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/>'
   },

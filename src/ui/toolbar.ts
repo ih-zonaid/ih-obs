@@ -180,6 +180,12 @@ export class Toolbar {
       { action: "ink", label: "pen", options: true },
       () => this.setMode("ink")
     );
+    const textBox = this.iconCtrl(
+      "text-box",
+      "text: drag a box and type — double-click a box to edit; right-click for color and size",
+      { action: "text", label: "text", options: true },
+      () => this.setMode("text")
+    );
     const inspect = this.iconCtrl(
       "target",
       "inspect: show each mark's resolved owner",
@@ -276,6 +282,7 @@ export class Toolbar {
     this.addDockItem(highlight);
     this.addDockItem(line);
     this.addDockItem(pen);
+    this.addDockItem(textBox);
     this.addDockItem(reveal);
     this.addDockItem(hideAll);
     // Inspect is a debugging aid, not a primary action: keep it demotable so it
@@ -664,7 +671,13 @@ export class Toolbar {
     this.root.querySelectorAll(".tb-btn").forEach((el) => {
       const btn = el as HTMLButtonElement;
       const action = btn.dataset.action;
-      if (action === "occlude" || action === "highlight" || action === "line" || action === "ink") {
+      if (
+        action === "occlude" ||
+        action === "highlight" ||
+        action === "line" ||
+        action === "ink" ||
+        action === "text"
+      ) {
         btn.classList.toggle("active", action === this.mode);
       }
     });

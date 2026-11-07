@@ -1,4 +1,15 @@
-import { hexToRgba, INK_COLOR, INK_WEIGHT, isInk, type Corners, type Mark, type Span } from "../store/schema";
+import {
+  hexToRgba,
+  INK_COLOR,
+  INK_WEIGHT,
+  TEXT_COLOR,
+  TEXT_WEIGHT,
+  isInk,
+  isText,
+  type Corners,
+  type Mark,
+  type Span
+} from "../store/schema";
 import type { PageImage } from "../adapters/types";
 import type { ReviewGrade } from "../srs";
 import { renderMarkdown } from "../notes/render";
@@ -1075,6 +1086,39 @@ export class Player {
           else ctx.lineTo(px, py);
         }
         ctx.stroke();
+        ctx.restore();
+      } else if (isText(m)) {
+        // A textbox is always visible (it hides nothing), and its font size is
+        // page-width normalized like an ink stroke, so it maps through the same
+        // crop transform. Lines are wrapped by hand: measureText is the only
+        // wrap the canvas gives us, and the box must clip rather than grow.
+        const size = Math.max(1, ((m.weight ?? TEXT_WEIGHT) / span.w) * canvas.width);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(mx, my, mw, mh);
+        ctx.clip();
+        ctx.fillStyle = m.color ?? TEXT_COLOR;
+        ctx.font = `${size}px sans-serif`;
+        ctx.textBaseline = "top";
+        const lineH = size * 1.25;
+        let ly = my;
+        for (const para of (m.text ?? "").split("\n")) {
+          let line = "";
+          for (const word of para.split(/\s+/).filter(Boolean)) {
+            const next = line ? `${line} ${word}` : word;
+            if (line && ctx.measureText(next).width > mw) {
+              if (ly + lineH > my + mh) break;
+              ctx.fillText(line, mx, ly);
+              ly += lineH;
+              line = word;
+            } else {
+              line = next;
+            }
+          }
+          if (ly + lineH > my + mh) break;
+          ctx.fillText(line, mx, ly);
+          ly += lineH;
+        }
         ctx.restore();
       } else if (m.tags.includes("highlight")) {
         ctx.fillStyle = hexToRgba(m.color ?? "#f5c518", 0.3);

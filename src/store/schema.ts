@@ -37,6 +37,11 @@ export const HIGHLIGHT_COLOR = "#f5c518";
 export const INK_COLOR = "#ef4444";
 export const INK_WEIGHT = 0.004;
 
+// Default textbox ink and font size, both normalized to the page width so a
+// label scales with the page exactly like a stroke does.
+export const TEXT_COLOR = "#1f2430";
+export const TEXT_WEIGHT = 0.022;
+
 // Highlights are a translucent tint, not a solid cover, so the page text shows
 // through. Custom highlight colors reuse the same hex the occlusion picker
 // produces; this turns one into the rgba() the paint layers need. Falls back to
@@ -67,11 +72,12 @@ export const TAGS = {
   other: "other",
   occlusion: "occlusion",
   highlight: "highlight",
-  ink: "ink"
+  ink: "ink",
+  text: "text"
 } as const;
 
 export type BoxTag = "anchor" | "frame" | "concept" | "questions" | "question" | "other";
-export type MarkTag = "occlusion" | "highlight" | "ink";
+export type MarkTag = "occlusion" | "highlight" | "ink" | "text";
 // The two cover kinds drawn by the rectangle/line tools (ink is a stroke, not a
 // cover, and is handled separately).
 export type MarkKind = "occlusion" | "highlight";
@@ -146,6 +152,9 @@ export interface Mark extends EntityBase {
   // Present (tagged "ink") when the mark is a freehand stroke. `spans[0]` is
   // kept as the stroke's bounding box, so ownership/containment still work.
   path?: InkPoint[];
+  // Present (tagged "text") when the mark is a textbox. `spans[0]` is its box,
+  // `color` the text colour and `weight` the font size (fraction of page width).
+  text?: string;
   weight?: number;
   // Presence of this object is what makes the mark a flashcard.
   card?: Card;
@@ -271,6 +280,12 @@ export function isCard(e: Entity): boolean {
 // for free, but it is never an occlusion/highlight cover.
 export function isInk(e: Entity): boolean {
   return e.kind === "mark" && e.tags.includes(TAGS.ink);
+}
+
+// A textbox. Also a Mark, so it gets ownership, notes and persistence for
+// free; it is never a cover and never a card.
+export function isText(e: Entity): boolean {
+  return e.kind === "mark" && e.tags.includes(TAGS.text);
 }
 
 // ---- Factories -------------------------------------------------------------
