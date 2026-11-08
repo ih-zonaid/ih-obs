@@ -73,11 +73,12 @@ export const TAGS = {
   occlusion: "occlusion",
   highlight: "highlight",
   ink: "ink",
-  text: "text"
+  text: "text",
+  image: "image"
 } as const;
 
 export type BoxTag = "anchor" | "frame" | "concept" | "questions" | "question" | "other";
-export type MarkTag = "occlusion" | "highlight" | "ink" | "text";
+export type MarkTag = "occlusion" | "highlight" | "ink" | "text" | "image";
 // The two cover kinds drawn by the rectangle/line tools (ink is a stroke, not a
 // cover, and is handled separately).
 export type MarkKind = "occlusion" | "highlight";
@@ -100,6 +101,22 @@ export interface Span {
 export interface Point {
   x: number;
   y: number;
+}
+
+// Where an image placement gets its pixels. "drawing" is an Excalidraw SVG the
+// app owns; "vault" is any image file in the vault, referenced by its
+// vault-relative path. Deliberately no copies and no external handles yet.
+export type ImageSource =
+  | { kind: "drawing"; id: string }
+  | { kind: "vault"; path: string };
+
+export interface ImageRef {
+  source: ImageSource;
+}
+
+// Stable cache key for an image source, shared by the app and the overlay.
+export function imageKey(source: ImageSource): string {
+  return source.kind === "drawing" ? `drawing:${source.id}` : `vault:${source.path}`;
 }
 
 // A frame's optional free-quad outline: four page-normalized corners, clockwise
@@ -155,6 +172,9 @@ export interface Mark extends EntityBase {
   // Present (tagged "text") when the mark is a textbox. `spans[0]` is its box,
   // `color` the text colour and `weight` the font size (fraction of page width).
   text?: string;
+  // Present (tagged "image") when the mark places an image on the page.
+  // `spans[0]` is its box; the source is a drawing SVG or a vault path.
+  image?: ImageRef;
   weight?: number;
   // Presence of this object is what makes the mark a flashcard.
   card?: Card;
@@ -286,6 +306,12 @@ export function isInk(e: Entity): boolean {
 // free; it is never a cover and never a card.
 export function isText(e: Entity): boolean {
   return e.kind === "mark" && e.tags.includes(TAGS.text);
+}
+
+// An image placement. Also a Mark, so it gets geometry, selection, ownership,
+// notes and persistence for free; it is never a cover or a card.
+export function isImage(e: Entity): boolean {
+  return e.kind === "mark" && e.tags.includes(TAGS.image);
 }
 
 // ---- Factories -------------------------------------------------------------
@@ -987,6 +1013,21 @@ function asNoteAnchor(raw: unknown): NoteAnchor | undefined {
   return { page: a.page, x: a.x, y: a.y };
 }
 
+// An image placement is kept only with a usable source; a malformed one drops
+// the field, leaving the mark without content rather than a broken reference.
+function asImageRef(raw: unknown): ImageRef | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const source = (raw as Partial<ImageRef>).source;
+  if (!source || typeof source !== "object") return undefined;
+  if (source.kind === "drawing" && typeof source.id === "string" && source.id) {
+    return { source: { kind: "drawing", id: source.id } };
+  }
+  if (source.kind === "vault" && typeof source.path === "string" && source.path) {
+    return { source: { kind: "vault", path: source.path } };
+  }
+  return undefined;
+}
+
 // A frame's quad is kept only when it is four finite points; a malformed one is
 // dropped, so the frame falls back to its rectangular span rather than throwing.
 function asCorners(raw: unknown): Corners | undefined {
@@ -1057,6 +1098,8 @@ function migrateEntities(raw: unknown): Entity[] {
         revealed: !!e.revealed,
         color: typeof e.color === "string" ? e.color : undefined,
         path: Array.isArray(e.path) ? e.path : undefined,
+        text: typeof e.text === "string" ? e.text : undefined,
+        image: asImageRef(e.image),
         weight: typeof e.weight === "number" ? e.weight : undefined,
         card: e.card,
         cue: typeof e.cue === "string" && e.cue.trim() ? e.cue : undefined

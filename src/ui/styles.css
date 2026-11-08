@@ -233,7 +233,79 @@ body {
 }
 
 .explorer { flex: 1; min-width: 0; }
-.viewer { grid-column: 3; min-width: 0; }
+
+/* Document area: the tab strip above the scrollable viewer, both in the grid's
+   middle column (the sidebars and their resize handles keep their columns). */
+.doc-pane {
+  grid-column: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.viewer { min-width: 0; }
+
+/* Document tabs. A single row that scrolls horizontally; the active tab takes
+   the viewer's background so it reads as one surface with the page below. */
+.tabstrip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 6px 0;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabstrip::-webkit-scrollbar { display: none; }
+.tabstrip.hidden { display: none; }
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  background: var(--bg-3);
+  color: var(--fg-dim);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.tab:hover { color: var(--fg); }
+.tab.active { background: var(--bg); color: var(--fg); }
+.tab-label { overflow: hidden; text-overflow: ellipsis; }
+.tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.tab-close:hover { opacity: 1; background: var(--bg-2); }
+.tab-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.tab-new:hover { color: var(--fg); background: var(--bg-3); }
 
 /* Thin draggable divider on each sidebar's inside edge. The visible 2px line
    is a pseudo-element so the hit area stays a comfortable 5px. */
@@ -357,10 +429,10 @@ body.resizing { cursor: col-resize; user-select: none; }
   .shell.left-collapsed .workspace,
   .shell.vault-collapsed .workspace.has-rail,
   .shell.left-collapsed .workspace.has-rail { grid-template-columns: minmax(0, 1fr); }
-  /* The drawers are absolutely positioned here, so the viewer must return to
+  /* The drawers are absolutely positioned here, so the document pane must take
      the single column — its grid-column: 3 would otherwise create implicit
      tracks and push the page off-center. */
-  .viewer { grid-column: 1; }
+  .doc-pane { grid-column: 1; }
   .resize-handle { display: none; }
 
   .left-rail {
@@ -448,6 +520,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .explorer-dir > summary::-webkit-details-marker { display: none; }
 
 .viewer {
+  flex: 1 1 auto;
   overflow: auto;
   overscroll-behavior: contain;
   background: var(--bg);
@@ -686,6 +759,38 @@ body.resizing { cursor: col-resize; user-select: none; }
    rather than open the old one. */
 .ihobs-overlay.is-text .ihobs-text { pointer-events: none; }
 
+/* Image placements: page content from a vault image or an Excalidraw SVG.
+   Painted before marks, so covers and ink stay on top. The source keeps its
+   aspect ratio inside the mark's box. */
+.ihobs-image {
+  position: absolute;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.ihobs-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.ihobs-image.attached { outline: 1.5px dashed rgba(122, 162, 247, 0.75); outline-offset: 1px; }
+.ihobs-image.inspect { outline: 1.5px solid #ff9e64; outline-offset: 1px; }
+.ihobs-image.missing::after {
+  content: "image missing";
+  font: 11px system-ui, sans-serif;
+  color: #ff9e64;
+}
+/* Drawing tools own the pointer while armed; images must not intercept. */
+.ihobs-overlay.is-drawing .ihobs-image,
+.ihobs-overlay.click-through .ihobs-image { pointer-events: none; }
+
 .ihobs-region {
   position: absolute;
   border-radius: 3px;
@@ -889,6 +994,12 @@ body.resizing { cursor: col-resize; user-select: none; }
 .palette-row.selected .palette-name b { color: #0b0d10; text-decoration: underline; }
 .palette-dir { color: var(--fg-dim); font-size: 11px; flex: 0 0 auto; }
 .palette-empty { padding: 14px; color: var(--fg-dim); font-size: 13px; text-align: center; }
+.palette-hint {
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 11px;
+}
 
 .player-root {
   position: absolute;

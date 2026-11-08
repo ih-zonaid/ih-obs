@@ -2,7 +2,7 @@ import { flattenFiles, type FsNode } from "../vault/types";
 import { scrollIntoContainer } from "./scroll";
 
 export interface PaletteHandlers {
-  onOpen(path: string): void;
+  onOpen(path: string, newTab?: boolean): void;
 }
 
 interface Candidate {
@@ -52,6 +52,9 @@ export class Palette {
   private results: Candidate[] = [];
   private selected = 0;
   private open = false;
+  // Set when the palette was opened as "open in a new tab" (the + button or
+  // Cmd/Ctrl+Alt+T), so every pick lands in a new tab.
+  private newTab = false;
   private readonly onKey: (e: KeyboardEvent) => void;
 
   constructor(root: HTMLElement, handlers: PaletteHandlers) {
@@ -75,7 +78,8 @@ export class Palette {
     return this.open;
   }
 
-  show(): void {
+  show(opts?: { newTab?: boolean }): void {
+    this.newTab = !!opts?.newTab;
     this.open = true;
     this.root.classList.remove("hidden");
     this.root.innerHTML = "";
@@ -97,7 +101,13 @@ export class Palette {
     list.className = "palette-list";
     list.id = "palette-list";
 
-    box.append(input, list);
+    const hint = document.createElement("div");
+    hint.className = "palette-hint";
+    hint.textContent = this.newTab
+      ? "↵ open in new tab · esc cancel"
+      : "↵ open · ⌘/Ctrl+↵ new tab";
+
+    box.append(input, list, hint);
     this.root.append(backdrop, box);
 
     this.query("");
@@ -106,6 +116,7 @@ export class Palette {
 
   hide(): void {
     this.open = false;
+    this.newTab = false;
     this.root.classList.add("hidden");
     this.root.innerHTML = "";
   }
@@ -142,8 +153,9 @@ export class Palette {
       e.preventDefault();
       const pick = this.results[this.selected];
       if (pick) {
+        const newTab = this.newTab || e.metaKey || e.ctrlKey;
         this.hide();
-        this.handlers.onOpen(pick.path);
+        this.handlers.onOpen(pick.path, newTab);
       }
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -175,8 +187,9 @@ export class Palette {
       }
       row.addEventListener("mousedown", (e) => {
         e.preventDefault();
+        const newTab = this.newTab || e.metaKey || e.ctrlKey || e.button === 1;
         this.hide();
-        this.handlers.onOpen(r.path);
+        this.handlers.onOpen(r.path, newTab);
       });
       list.appendChild(row);
     });

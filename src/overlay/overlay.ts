@@ -7,7 +7,9 @@ import {
   TEXT_COLOR,
   TEXT_WEIGHT,
   groupMembers,
+  imageKey,
   isGrouped,
+  isImage,
   isInk,
   isText,
   markKind,
@@ -15,6 +17,7 @@ import {
   newMarkId,
   setMarkKind,
   uniqueGroupCards,
+  type ImageSource,
   type InkPoint,
   type Mark,
   type MarkKind,
@@ -56,6 +59,13 @@ export interface OverlayOptions {
   onTextDraft?(span: Span, x: number, y: number): void;
   // Double-click on a committed textbox, so it can be re-edited in place.
   onTextEdit?(id: string, x: number, y: number): void;
+  // Resolves an image placement's source to a URL the overlay can paint. The
+  // overlay caches the result per source for the session.
+  imageUrl?(source: ImageSource): Promise<string | null>;
+  // Click on an image placement: select it so the transform can move/resize it.
+  onImageSelect?(id: string): void;
+  // Double-click on an image placement (e.g. to edit its drawing).
+  onImageOpen?(id: string, x: number, y: number): void;
   // Resolves the owner for a freshly drawn mark. Explicit selection wins;
   // otherwise the caller falls back to containment, then page.
   ownerFor(span: Span): string;
@@ -132,6 +142,10 @@ export class Overlay {
   // Textbox tool: color and font size, same sticky treatment as the pen.
   private textColor = TEXT_COLOR;
   private textWeight = TEXT_WEIGHT;
+  // Resolved image sources by imageKey. null means "resolved missing", so a
+  // broken path is not retried on every repaint. pending de-dupes requests.
+  private imageUrls = new Map<string, string | null>();
+  private imagePending = new Set<string>();
   // Line tool's default color per kind, set from its right-click menu and from
   // prefs on load. Kept separate so an occlusion swipe and a highlight swipe
   // each keep their own hue.
@@ -934,6 +948,14 @@ export class Overlay {
     this.paint();
   }
 
+  // Drops cached image URLs and repaints. Called after a drawing's SVG is
+  // rewritten, so an image placement picks up the new render.
+  invalidateImages(): void {
+    this.imageUrls.clear();
+    this.imagePending.clear();
+    this.paint();
+  }
+
   private paint(): void {
     for (const layer of this.layers.values()) {
       // The pending line draft is a region too; it is not a mark, so leave it.
@@ -943,6 +965,8 @@ export class Overlay {
       layer.querySelectorAll(".ihobs-ink-layer > path:not(.ihobs-ink-live)").forEach((n) => n.remove());
       // Textboxes are re-drawn from the mark list on every paint.
       layer.querySelectorAll(".ihobs-text").forEach((n) => n.remove());
+      // Image placements are re-drawn too, first, so marks stay on top.
+      layer.querySelectorAll(".ihobs-image").forEach((n) => n.remove());
     }
     // Group sizes once, so every member's tooltip can name the same group size
     // without an O(n²) scan per mark.
@@ -950,11 +974,19 @@ export class Overlay {
     for (const m of this.marks) {
       if (m.groupId) groupSizes.set(m.groupId, (groupSizes.get(m.groupId) ?? 0) + 1);
     }
+    // Images first: they are page content that covers and ink must sit above.
+    for (const r of this.marks) {
+      const span = r.spans[0];
+      if (!span || !isImage(r)) continue;
+      const layer = this.layerOf(span.page);
+      if (layer) this.paintImage(layer, r);
+    }
     for (const r of this.marks) {
       const span = r.spans[0];
       if (!span) continue;
       const layer = this.layerOf(span.page);
       if (!layer) continue;
+      if (isImage(r)) continue;
       if (isInk(r)) {
         this.paintInk(layer, r);
         continue;
@@ -1225,6 +1257,88 @@ export class Overlay {
     el.addEventListener("dblclick", (e) => {
       e.stopPropagation();
       this.options.onTextEdit?.(r.id, e.clientX, e.clientY);
+    });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.options.onContext?.(r.id, e.clientX, e.clientY);
+    });
+    layer.appendChild(el);
+  }
+
+  // An image placement: a clipped box containing the resolved source. The SVG
+  // or file is drawn with object-fit: contain, so its aspect is preserved and
+  // the stored span stays the truth. Resolution is async; the first paint shows
+  // an empty box and a later repaint fills it in.
+  private paintImage(layer: HTMLElement, r: Mark): void {
+    const span = r.spans[0];
+    const ref = r.image;
+    if (!span || !ref) return;
+    const { w, h } = this.surfaceSize(span.page);
+    const el = document.createElement("div");
+    el.className = `ihobs-image${r.owner !== PAGE_OWNER ? " attached" : ""}${
+      this.inspect ? " inspect" : ""
+    }`;
+    el.dataset.owner = r.owner;
+    el.style.left = `${span.x * w}px`;
+    el.style.top = `${span.y * h}px`;
+    el.style.width = `${span.w * w}px`;
+    el.style.height = `${span.h * h}px`;
+    el.title =
+      ref.source.kind === "drawing"
+        ? "drawing on page — click to select · double-click to edit · right-click for options"
+        : "image on page — click to select · right-click for options";
+
+    const img = document.createElement("img");
+    img.alt = "";
+    img.draggable = false;
+    const key = imageKey(ref.source);
+    const url = this.imageUrls.get(key);
+    if (url) {
+      img.src = url;
+    } else if (url === null) {
+      el.classList.add("missing");
+      el.title = ref.source.kind === "vault" ? `missing image: ${ref.source.path}` : "missing drawing";
+    } else if (!this.imagePending.has(key)) {
+      this.imagePending.add(key);
+      const pending = this.options.imageUrl?.(ref.source);
+      if (pending) {
+        void pending.then((resolved) => {
+          this.imageUrls.set(key, resolved);
+          this.imagePending.delete(key);
+          // Repaint even on failure, so the missing state is visible.
+          this.paint();
+        });
+      }
+    }
+    el.appendChild(img);
+
+    // An image can carry a note like any other mark; the corner dot opens it.
+    if (this.options.hasNote?.(r.id)) {
+      const dot = document.createElement("span");
+      dot.className = "ihobs-region-note";
+      dot.title = "note or cue — click to open";
+      dot.appendChild(icon("pencil", 8));
+      dot.addEventListener("pointerdown", (e) => e.stopPropagation());
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.options.onNote?.(r.id, e.clientX, e.clientY);
+      });
+      dot.addEventListener("pointerenter", (e) =>
+        this.options.onNoteHover?.(r.id, e.clientX, e.clientY)
+      );
+      dot.addEventListener("pointerleave", () => this.options.onNoteLeave?.());
+      el.appendChild(dot);
+    }
+
+    el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.options.onImageSelect?.(r.id);
+    });
+    el.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      this.options.onImageOpen?.(r.id, e.clientX, e.clientY);
     });
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();

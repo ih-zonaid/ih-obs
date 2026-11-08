@@ -19,7 +19,7 @@ import { Overlay, type NotePin, type OverlayMode } from "../overlay/overlay";
 import { ReviewStore } from "../store/review";
 import { SidecarStore } from "../store/sidecar";
 import { DrawingStore } from "../store/drawings";
-import { closeDrawingEditor, openDrawingEditor } from "../ui/drawingEditor";
+import { closeDrawingEditor, isDrawingEditorOpen, openDrawingEditor } from "../ui/drawingEditor";
 import {
   loadPageMode,
   loadTheme,
@@ -51,6 +51,7 @@ import {
   containsSpan,
   frames,
   groupMembers,
+  imageKey,
   intersect,
   isAnchor,
   isBox,
@@ -58,6 +59,7 @@ import {
   isContainer,
   isFrame,
   isGrouped,
+  isImage,
   isInk,
   isText,
   isMark,
@@ -82,6 +84,8 @@ import {
   type Corners,
   type Edge,
   type Entity,
+  type ImageRef,
+  type ImageSource,
   type Mark,
   type Note,
   type NoteAnchor,
@@ -94,7 +98,7 @@ import {
 import { detectInSpan } from "../segment/detect";
 import { toBitmap } from "../segment/layout";
 import { captureSelection, type CapturedSelection } from "../selection/textSelection";
-import { extOf, isPdf, listTree } from "../vault/tree";
+import { extOf, isImage as isVaultImage, isPdf, listTree } from "../vault/tree";
 import { splitPath, type FsNode } from "../vault/types";
 import { openContextMenu, type ContextMenuEntry } from "../ui/contextMenu";
 import { Explorer } from "../ui/explorer";
@@ -110,6 +114,7 @@ import { SegmentDrawer, type DrawTool } from "../ui/segmentDraw";
 import { SegmentLayer } from "../ui/segmentLayer";
 import { scrollIntoContainer } from "../ui/scroll";
 import { Transform, type TransformTarget } from "../ui/transform";
+import { TabStrip } from "../ui/tabstrip";
 import { Toolbar } from "../ui/toolbar";
 import { VaultHub } from "../ui/vaultHub";
 import { ZoomController } from "../ui/zoom";
@@ -170,6 +175,8 @@ interface Shell {
   activity: HTMLElement;
   leftRail: HTMLElement;
   explorer: HTMLElement;
+  docPane: HTMLElement;
+  tabstrip: HTMLElement;
   viewer: HTMLElement;
   rail: HTMLElement;
   railTabs: HTMLElement;
@@ -205,9 +212,20 @@ function buildShell(mount: HTMLElement): Shell {
 
   leftRail.append(activity, explorer);
 
+  // The document area is a column: the tab strip, then the scrollable viewer.
+  // Keeping the strip inside this grid cell leaves the toolbar and the sidebar
+  // rows untouched.
+  const docPane = document.createElement("div");
+  docPane.className = "doc-pane";
+
+  const tabstrip = document.createElement("div");
+  tabstrip.className = "tabstrip hidden";
+
   const viewer = document.createElement("div");
   viewer.className = "viewer empty";
   viewer.textContent = "no vault";
+
+  docPane.append(tabstrip, viewer);
 
   const rail = document.createElement("div");
   rail.className = "rail hidden";
@@ -233,16 +251,40 @@ function buildShell(mount: HTMLElement): Shell {
   const scrim = document.createElement("div");
   scrim.className = "scrim";
 
-  workspace.append(leftRail, viewer, rail);
+  workspace.append(leftRail, docPane, rail);
   shell.append(toolbar, workspace, palette, player, scrim);
   mount.appendChild(shell);
 
-  return { root: shell, activity, leftRail, explorer, viewer, rail, railTabs, outline, notes, palette, player, scrim };
+  return {
+    root: shell,
+    activity,
+    leftRail,
+    explorer,
+    docPane,
+    tabstrip,
+    viewer,
+    rail,
+    railTabs,
+    outline,
+    notes,
+    palette,
+    player,
+    scrim
+  };
+}
+
+// One open document tab. Only the path and the view's zoom are tab-local: the
+// annotation model, review rows and scroll offset are all already keyed by path
+// in their own stores, and switching re-loads the document.
+interface DocTab {
+  path: string;
+  zoom: number | null;
 }
 
 export class App {
   private shell: Shell;
   private toolbar!: Toolbar;
+  private tabStrip!: TabStrip;
   private explorer!: Explorer;
   private home!: Home;
   private hub!: VaultHub;
@@ -261,6 +303,8 @@ export class App {
   // its drawing file with it instead of every site remembering to.
   private knownDrawings = new Set<string>();
   private thumbCache = new Map<string, string | null>();
+  // Image sources resolved to data/object URLs for the current document.
+  private imageSourceCache = new Map<string, string | null>();
   private prefs = new PrefsStore();
 
   private view: DocView | null = null;
@@ -297,6 +341,10 @@ export class App {
   private rightWidth = 0;
   private pendingSelection: CapturedSelection | null = null;
   private currentPath: string | null = null;
+  // Document tabs. `view`, `overlay`, `entities` etc. above always describe the
+  // active tab; `tabIndex` points into this list.
+  private tabs: DocTab[] = [];
+  private tabIndex = -1;
   private scrollMemo = new Map<string, number>();
   private pageMode: PageMode = "off";
   private lineDefault: LineDefault = "none";
@@ -313,6 +361,9 @@ export class App {
   private scrollTimer: number | null = null;
   private loadSeq = 0;
   private loadAbort: AbortController | null = null;
+  // True while a document load is swapping the viewer's contents; scroll events
+  // fired by that swap must not overwrite the target tab's remembered offset.
+  private loading = false;
 
   constructor(mount: HTMLElement) {
     this.shell = buildShell(mount);
@@ -461,7 +512,7 @@ export class App {
 
   private wire(): void {
     this.explorer = new Explorer(this.shell.explorer, {
-      onOpen: (path) => void this.openPath(path),
+      onOpen: (path, newTab) => void this.openPath(path, newTab),
       onTogglePin: (path) => void this.togglePin(path),
       onExpandedChange: (expanded) => void this.prefs.setExpanded(expanded),
       onContextMenu: (path, x, y) => this.fileMenu(path, x, y)
@@ -481,7 +532,14 @@ export class App {
     });
 
     this.palette = new Palette(this.shell.palette, {
-      onOpen: (path) => void this.openPath(path)
+      onOpen: (path, newTab) => void this.openPath(path, newTab)
+    });
+
+    this.tabStrip = new TabStrip(this.shell.tabstrip, {
+      onActivate: (index) => void this.activateTab(index),
+      onClose: (index) => void this.closeTab(index),
+      onContext: (index, x, y) => this.tabMenu(index, x, y),
+      onNew: () => this.palette.show({ newTab: true })
     });
 
     this.outline = new Outline(this.shell.outline, {
@@ -585,6 +643,10 @@ export class App {
       this.closeDrawers();
     });
 
+    // Tab shortcuts. Capture phase so the player's plain 1–4 handler never sees
+    // Alt+digit, and so nothing else can claim these combos first.
+    window.addEventListener("keydown", (e) => this.tabKey(e), true);
+
     // Crossing the drawer breakpoint toggles the mobile mode: entering it tucks
     // any open drawers away; leaving it restores the desktop persistent panels.
     const mq = window.matchMedia("(max-width: 900px)");
@@ -662,15 +724,15 @@ export class App {
     const left = document.createElement("div");
     left.className = "resize-handle resize-left";
     left.title = "drag to resize · double-click to reset";
-    this.shell.viewer.before(left);
+    this.shell.docPane.before(left);
     left.addEventListener("pointerdown", (e) => this.startResize(e, "left", left));
     left.addEventListener("dblclick", () => this.resetWidth("left"));
 
     const right = document.createElement("div");
     right.className = "resize-handle resize-right";
     right.title = "drag to resize · double-click to reset";
-    // Sits on the viewer's right edge, i.e. just before the rail.
-    this.shell.viewer.after(right);
+    // Sits on the document area's right edge, i.e. just before the rail.
+    this.shell.docPane.after(right);
     right.addEventListener("pointerdown", (e) => this.startResize(e, "right", right));
     right.addEventListener("dblclick", () => this.resetWidth("right"));
   }
@@ -902,6 +964,7 @@ export class App {
 
   private async showHub(): Promise<void> {
     this.teardown();
+    this.clearTabs();
     this.currentPath = null;
     this.toolbar.setTitle("no document");
     this.toolbar.setZoom(1);
@@ -1038,6 +1101,7 @@ export class App {
 
   private async activate(rec: VaultRecord, reopenLast: boolean): Promise<void> {
     this.teardown();
+    this.clearTabs();
     this.vault = rec;
     // A single-file entry stores sidecars beside its one document; a vault keeps
     // them in `.ihobs/`.
@@ -1081,6 +1145,21 @@ export class App {
       return;
     }
 
+    // Restore the previous tab session. Paths are revalidated first, so a file
+    // moved or deleted outside the app does not leave a dead tab behind.
+    const restored: string[] = [];
+    for (const path of prefs.openTabs) {
+      if (!pickAdapter(path)) continue;
+      if (await this.nodeHandle(path)) restored.push(path);
+    }
+    if (restored.length) {
+      this.tabs = restored.map((path) => ({ path, zoom: null }));
+      this.tabIndex = Math.max(0, restored.indexOf(prefs.activeTab ?? ""));
+      this.renderTabs();
+      await this.showTab(this.tabIndex);
+      return;
+    }
+
     if (reopenLast && prefs.lastOpened) {
       const ok = await this.nodeHandle(prefs.lastOpened);
       if (ok) {
@@ -1097,6 +1176,7 @@ export class App {
       return;
     }
     this.teardown();
+    this.clearTabs();
     this.currentPath = null;
     this.toolbar.setTitle("no document");
     this.toolbar.setZoom(1);
@@ -1150,19 +1230,24 @@ export class App {
     }
   }
 
-  // Right-click on an explorer row. Only PDFs have anything to offer for now.
+  // Right-click on an explorer row: PDFs open in Chrome, images can be placed
+  // on the current page as a vault-linked image mark.
   private fileMenu(path: string, x: number, y: number): void {
-    if (!isPdf(path)) return;
-    openContextMenu(
-      {
-        title: path,
-        items: [
-          { label: "Open in new tab in Chrome", onSelect: () => void this.openInChrome(path) }
-        ]
-      },
-      x,
-      y
-    );
+    const items: ContextMenuEntry[] = [
+      { label: "Open in new tab", onSelect: () => void this.openPath(path, true) }
+    ];
+    if (isPdf(path)) {
+      items.push({ label: "Open in new tab in Chrome", onSelect: () => void this.openInChrome(path) });
+    }
+    if (isVaultImage(path) && this.view) {
+      items.push({
+        label: "Place on current page",
+        hint: "image overlay",
+        onSelect: () => this.placeImageOnPage(path)
+      });
+    }
+    if (!items.length) return;
+    openContextMenu({ title: path, items }, x, y);
   }
 
   // Hand the file's own bytes to the browser as a blob so Chrome's built-in
@@ -1178,16 +1263,45 @@ export class App {
     window.addEventListener("pagehide", () => URL.revokeObjectURL(url), { once: true });
   }
 
-  async openPath(path: string): Promise<void> {
+  async openPath(path: string, newTab = false): Promise<void> {
     if (!this.vault) return;
     const adapter = pickAdapter(path);
     if (!adapter) return;
     const handle = await this.nodeHandle(path);
     if (!handle) return;
 
+    // Already open: focus that tab instead of duplicating the document.
+    const existing = this.tabs.findIndex((t) => t.path === path);
+    if (existing !== -1) {
+      if (existing !== this.tabIndex) await this.activateTab(existing);
+      return;
+    }
+
+    if (!this.tabs.length) {
+      this.tabs = [{ path, zoom: null }];
+      this.tabIndex = 0;
+    } else if (newTab) {
+      this.tabs.splice(this.tabIndex + 1, 0, { path, zoom: null });
+      this.tabIndex += 1;
+    } else {
+      this.tabs[this.tabIndex] = { path, zoom: null };
+    }
+    const tab = this.tabs[this.tabIndex];
+    this.renderTabs();
+    await this.loadTab(tab, handle);
+  }
+
+  // Loads one tab's document into the viewer. Everything below the tab model is
+  // the original single-document pipeline: teardown, adapter load, zoom, overlay.
+  private async loadTab(tab: DocTab, handle: FileSystemFileHandle): Promise<void> {
+    if (!this.vault) return;
+    const path = tab.path;
+    const adapter = pickAdapter(path);
+    if (!adapter) return;
     this.teardown();
 
     const seq = this.loadSeq;
+    this.loading = true;
     const abort = new AbortController();
     this.loadAbort = abort;
 
@@ -1217,34 +1331,200 @@ export class App {
       });
     } catch (err) {
       if (seq !== this.loadSeq || (err as { name?: string }).name === "AbortError") return;
+      this.loading = false;
       this.hideLoading();
       this.shell.viewer.textContent = "Failed to open document.";
       console.error(`Failed to open ${path}`, err);
       return;
     }
 
-    // A newer openPath() call already superseded this one; discard the
-    // now-unwanted view instead of mounting it over whatever loaded after it.
+    // A newer load already superseded this one; discard the now-unwanted view
+    // instead of mounting it over whatever loaded after it.
     if (seq !== this.loadSeq) {
       view.destroy();
       return;
     }
+    this.loading = false;
     this.hideLoading();
     this.view = view;
     this.setDockVisible(true);
 
     this.setupZoom(view);
+    // Switching back to a tab restores the zoom it was left at.
+    if (tab.zoom && view.setZoom) {
+      this.toolbar.setZoom(view.setZoom(tab.zoom));
+      this.overlay?.repaint();
+      this.segLayer?.repaint();
+    }
     // Only raster documents (PDF pages, images) have a page tone to set.
     this.toolbar.setPageModeVisible(view.kind === "pdf" || view.kind === "image");
     this.applyTextDebug();
     this.openRailFor(view);
-    await this.attachOverlay(view);
+    await this.attachOverlay(view, path, seq);
+    // A tab switch during the sidecar read supersedes this load; the newer load
+    // owns the viewer now, so leave its state alone.
+    if (seq !== this.loadSeq) return;
     // Review state is a second file; load it before the first outline render so
     // deck badges are correct on open rather than after the first interaction.
     if (this.reviewStore) await this.reviewStore.load(path);
+    if (seq !== this.loadSeq) return;
     this.refreshOutline();
     await this.restoreScroll(path);
     await this.prefs.pushRecent(path);
+    this.renderTabs();
+    void this.persistTabs();
+  }
+
+  private activeTab(): DocTab | null {
+    return this.tabs[this.tabIndex] ?? null;
+  }
+
+  // The zoom a tab should come back to. Read before teardown destroys the view.
+  private saveZoom(): void {
+    const tab = this.activeTab();
+    if (tab && this.view?.getZoom) tab.zoom = this.view.getZoom();
+  }
+
+  private async activateTab(index: number): Promise<void> {
+    if (index === this.tabIndex || index < 0 || index >= this.tabs.length) return;
+    this.saveZoom();
+    this.tabIndex = index;
+    this.renderTabs();
+    await this.showTab(index);
+  }
+
+  // Loads whatever tab is at `index` without touching the index. Separate from
+  // activateTab so closing the active tab (which already moved the index) can
+  // load its neighbour.
+  private async showTab(index: number): Promise<void> {
+    const tab = this.tabs[index];
+    if (!tab) return;
+    const handle = await this.nodeHandle(tab.path);
+    if (!handle) {
+      // The file moved or was deleted; drop the tab rather than show a dead one.
+      await this.closeTab(index);
+      return;
+    }
+    await this.loadTab(tab, handle);
+  }
+
+  private async closeTab(index: number): Promise<void> {
+    if (index < 0 || index >= this.tabs.length) return;
+    const closingActive = index === this.tabIndex;
+    if (closingActive) this.saveZoom();
+    this.tabs.splice(index, 1);
+    if (!this.tabs.length) {
+      // Persist the empty list before showHome clears the in-memory state.
+      this.clearTabs(true);
+      this.showHome();
+      return;
+    }
+    if (index < this.tabIndex) this.tabIndex -= 1;
+    else if (closingActive) this.tabIndex = Math.min(index, this.tabs.length - 1);
+    this.renderTabs();
+    void this.persistTabs();
+    if (closingActive) await this.showTab(this.tabIndex);
+  }
+
+  private async closeOtherTabs(index: number): Promise<void> {
+    const keep = this.tabs[index];
+    if (!keep) return;
+    const wasActive = index === this.tabIndex;
+    this.tabs = [keep];
+    this.tabIndex = 0;
+    this.renderTabs();
+    await this.persistTabs();
+    if (!wasActive) await this.showTab(0);
+  }
+
+  private cycleTab(delta: number): void {
+    if (this.tabs.length < 2) return;
+    const next = (this.tabIndex + delta + this.tabs.length) % this.tabs.length;
+    void this.activateTab(next);
+  }
+
+  // 1-based; 9 is a "last tab" shortcut, matching Obsidian.
+  private jumpTab(n: number): void {
+    const index = n === 9 ? this.tabs.length - 1 : n - 1;
+    void this.activateTab(index);
+  }
+
+  private clearTabs(persist = false): void {
+    this.tabs = [];
+    this.tabIndex = -1;
+    this.renderTabs();
+    if (persist) void this.persistTabs();
+  }
+
+  private renderTabs(): void {
+    if (!this.tabStrip) return;
+    // A single-file vault has exactly one document, so a tab strip is noise.
+    const show = this.tabs.length > 0 && !this.vault?.single;
+    this.shell.tabstrip.classList.toggle("hidden", !show);
+    this.tabStrip.render(
+      this.tabs.map((t) => ({ path: t.path, label: t.path.split("/").pop() || t.path })),
+      this.tabIndex
+    );
+  }
+
+  private persistTabs(): Promise<void> {
+    return this.prefs.update({
+      openTabs: this.tabs.map((t) => t.path),
+      activeTab: this.activeTab()?.path ?? null
+    });
+  }
+
+  // Alt-based so the browser never reserves the combo (Ctrl+Tab and Cmd+W do).
+  private tabKey(e: KeyboardEvent): void {
+    if (!e.altKey) return;
+    const mod = e.metaKey || e.ctrlKey;
+    let run: (() => void) | null = null;
+    if (mod && e.code === "KeyT") run = () => this.palette.show({ newTab: true });
+    else if (mod && e.code === "KeyW") run = () => void this.closeTab(this.tabIndex);
+    else if (e.code === "BracketRight") run = () => this.cycleTab(1);
+    else if (e.code === "BracketLeft") run = () => this.cycleTab(-1);
+    else if (/^Digit[1-9]$/.test(e.code)) {
+      const n = Number(e.code.slice(5));
+      run = () => this.jumpTab(n);
+    }
+    if (!run) return;
+    // Never steal keys from a text field or the drawing canvas.
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+    if (isDrawingEditorOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    run();
+  }
+
+  private tabMenu(index: number, x: number, y: number): void {
+    const tab = this.tabs[index];
+    if (!tab) return;
+    const items: ContextMenuEntry[] = [
+      { label: "Close", onSelect: () => void this.closeTab(index) },
+      {
+        label: "Close other tabs",
+        disabled: this.tabs.length < 2,
+        onSelect: () => void this.closeOtherTabs(index)
+      },
+      {
+        label: "Close all tabs",
+        danger: true,
+        onSelect: () => {
+          this.clearTabs(true);
+          this.showHome();
+        }
+      },
+      "separator",
+      {
+        label: "Reveal in explorer",
+        onSelect: () => {
+          this.explorer.setActive(tab.path);
+          this.explorer.revealActive();
+        }
+      }
+    ];
+    openContextMenu({ title: tab.path, items }, x, y);
   }
 
   private showLoading(): void {
@@ -1302,12 +1582,16 @@ export class App {
   }
 
   private memoScroll(): void {
+    if (this.loading) return;
     if (!this.currentPath || !this.vault) return;
     if (this.scrollTimer !== null) window.clearTimeout(this.scrollTimer);
+    // Capture the offset now: by the time the debounce fires the tab may have
+    // switched, and the viewer would already hold a different document.
     const path = this.currentPath;
     const key = this.scrollKey(this.vault.id);
+    const top = this.shell.viewer.scrollTop;
     this.scrollTimer = window.setTimeout(() => {
-      this.scrollMemo.set(path, this.shell.viewer.scrollTop);
+      this.scrollMemo.set(path, top);
       void kvSet(key, Object.fromEntries(this.scrollMemo));
     }, 150);
   }
@@ -1320,10 +1604,13 @@ export class App {
     });
   }
 
-  private async attachOverlay(view: DocView): Promise<void> {
-    if (!this.store || !this.currentPath) return;
+  private async attachOverlay(view: DocView, path: string, seq: number): Promise<void> {
+    if (!this.store) return;
     if (view.kind === "json") return;
-    const model = await this.store.load(this.currentPath, view.kind);
+    this.clearImageCache();
+    const model = await this.store.load(path, view.kind);
+    // The sidecar read yielded; a newer load may already own the viewer.
+    if (seq !== this.loadSeq) return;
     const marks = model.entities.filter(isMark);
     const boxes = model.entities.filter(isBox);
     assignOwners(marks, boxes);
@@ -1334,7 +1621,7 @@ export class App {
     // its pins are read back out of `notes` (notePins) rather than handed in.
     this.entities = model.entities;
     this.notes = model.notes;
-    this.knownDrawings = new Set(model.notes.flatMap((n) => (n.drawing ? [n.drawing] : [])));
+    this.knownDrawings = this.liveDrawingIds();
     const overlay = new Overlay(view.surfaces, marks, {
       onChange: () => void this.persist(),
       onContext: (id, x, y) => this.openMarkMenu(id, x, y),
@@ -1343,6 +1630,9 @@ export class App {
       onLineContext: (x, y) => this.openLineSettings(x, y),
       onTextDraft: (span, x, y) => this.openTextEditor(null, span, x, y),
       onTextEdit: (id, x, y) => this.openTextEditor(id, null, x, y),
+      imageUrl: (source) => this.imageUrl(source),
+      onImageSelect: (id) => this.selectEntry(id, "mark"),
+      onImageOpen: (id) => this.openImageMark(id),
       ownerFor: (geom) => this.resolveOwner(geom),
       ownerLabel: (owner) => this.ownerLabel(owner),
       hasNote: (id) => this.hasNote(id),
@@ -1767,13 +2057,16 @@ export class App {
     if (!mark) return;
     const ink = isInk(mark);
     const text = isText(mark);
+    const image = isImage(mark);
     const kindLabel = ink
       ? "Ink"
       : text
         ? "Text"
-        : markKind(mark) === "highlight"
-          ? "Highlight"
-          : "Occlusion";
+        : image
+          ? "Image"
+          : markKind(mark) === "highlight"
+            ? "Highlight"
+            : "Occlusion";
     const ownerBox = mark.owner !== PAGE_OWNER ? this.boxById(mark.owner) : undefined;
     const ownerName = ownerBox ? this.boxText(ownerBox) : "page";
     const grouped = isGrouped(this.marks(), mark);
@@ -1786,13 +2079,23 @@ export class App {
         onSelect: () => this.selectEntry(id, "mark")
       },
     ];
-    // A textbox is content, not a cover: it never hides anything, so Reveal is
-    // meaningless and editing the body replaces it.
+    // A textbox and an image are content, not covers: they never hide anything,
+    // so Reveal is meaningless and editing replaces the source instead.
     if (text) {
       items.push({
         label: "Edit text…",
         onSelect: () => this.openTextEditor(id, null, clientX, clientY)
       });
+    } else if (image) {
+      const source = mark.image?.source;
+      const note = source?.kind === "drawing" ? this.notes.find((n) => n.drawing === source.id) : undefined;
+      if (source?.kind === "drawing" && note) {
+        items.push({
+          label: "Edit drawing…",
+          hint: "excalidraw",
+          onSelect: () => void this.openDrawingTarget(note.targetKind, note.target)
+        });
+      }
     } else {
       items.push({
         label: mark.revealed ? "Hide" : "Reveal",
@@ -1802,18 +2105,21 @@ export class App {
         }
       });
     }
-    items.push(
-      ...this.noteMenuItems("mark", id, clientX, clientY),
-      {
+    items.push(...this.noteMenuItems("mark", id, clientX, clientY));
+    if (!image) {
+      items.push({
         label: mark.cue ? "Edit cue…" : "Add cue…",
         hint: "card question side",
         onSelect: () => this.openCueEditor(id, { x: clientX, y: clientY })
-      }
-    );
+      });
+    }
     // Grouping: a plain mark can join the last swipe's group (the fast path) or
     // merge with the currently selected mark; a grouped mark can leave or be
-    // dissolved. These are what make a mis-grouped line fixable.
-    if (grouped) {
+    // dissolved. These are what make a mis-grouped line fixable. Images are
+    // standalone content, so they never join.
+    if (image) {
+      // no grouping controls
+    } else if (grouped) {
       items.push({
         label: "Remove whole group",
         hint: `${groupCount} lines`,
@@ -1845,8 +2151,8 @@ export class App {
       });
     }
     // Ink is a stroke, not a cover; it cannot be flipped to occlusion/highlight.
-    // A textbox is content the same way.
-    if (!ink && !text) {
+    // Text and image placements are content the same way.
+    if (!ink && !text && !image) {
       items.push({
         label: markKind(mark) === "occlusion" ? "Convert to highlight" : "Convert to occlusion",
         hint: grouped ? "whole group" : undefined,
@@ -1856,31 +2162,33 @@ export class App {
         }
       });
     }
-    items.push("separator");
-    const names = ["Blue", "Yellow", "Green", "Pink", "Purple"];
-    MARK_PALETTE.forEach((color, i) => {
-      items.push({
-        label: names[i] ?? color,
-        swatch: color,
-        onSelect: () => {
-          this.overlay?.setColor(id, color);
-          void this.persist();
-        }
+    if (!image) {
+      items.push("separator");
+      const names = ["Blue", "Yellow", "Green", "Pink", "Purple"];
+      MARK_PALETTE.forEach((color, i) => {
+        items.push({
+          label: names[i] ?? color,
+          swatch: color,
+          onSelect: () => {
+            this.overlay?.setColor(id, color);
+            void this.persist();
+          }
+        });
       });
-    });
-    items.push({
-      label: "Custom color…",
-      onSelect: () =>
-        this.pickMarkColor(
-          id,
-          mark.color ??
-            (ink
-              ? INK_COLOR
-              : markKind(mark) === "highlight"
-                ? HIGHLIGHT_COLOR
-                : DEFAULT_OCCLUSION_COLOR)
-        )
-    });
+      items.push({
+        label: "Custom color…",
+        onSelect: () =>
+          this.pickMarkColor(
+            id,
+            mark.color ??
+              (ink
+                ? INK_COLOR
+                : markKind(mark) === "highlight"
+                  ? HIGHLIGHT_COLOR
+                  : DEFAULT_OCCLUSION_COLOR)
+          )
+      });
+    }
     // Attach to the selected box, or detach back to page scope.
     if (ownerBox) {
       items.push({
@@ -1918,8 +2226,8 @@ export class App {
         }
       });
     }
-    // Ink is not an answer surface, so it cannot become a flashcard.
-    if (!ink && !text) items.push("separator", ...this.cardMenuItems(mark));
+    // Ink, text and images are not answer surfaces, so they cannot become cards.
+    if (!ink && !text && !image) items.push("separator", ...this.cardMenuItems(mark));
     items.push({
       label: grouped ? "Remove this line only" : "Remove",
       danger: true,
@@ -1940,6 +2248,7 @@ export class App {
   private markKindWord(mark: Mark): string {
     if (isInk(mark)) return "ink";
     if (isText(mark)) return "text";
+    if (isImage(mark)) return "image";
     return markKind(mark) === "highlight" ? "highlight" : "occlusion";
   }
 
@@ -2144,7 +2453,7 @@ export class App {
   // same answer is never authored twice.
   private openInlineRating(id: string, rect: DOMRect): void {
     const mark = this.markById(id);
-    if (!mark || isInk(mark) || isText(mark)) return;
+    if (!mark || isInk(mark) || isText(mark) || isImage(mark)) return;
     const holder = groupMembers(this.marks(), mark).find(isCard) ?? mark;
     this.overlay?.reveal(holder.id, true);
     const previews = this.cardPreviews(holder.id);
@@ -2623,6 +2932,7 @@ export class App {
       if (!m) return "Mark";
       if (isInk(m)) return "Ink";
       if (isText(m)) return "Text";
+      if (isImage(m)) return "Image";
       return markKind(m) === "highlight" ? "Highlight" : "Occlusion";
     }
     if (kind === "group") return "Mark group";
@@ -2714,9 +3024,143 @@ export class App {
       onThumb: async (svg) => {
         await store.writeSvg(drawingId, svg);
         this.thumbCache.delete(drawingId);
+        this.imageSourceCache.delete(imageKey({ kind: "drawing", id: drawingId }));
+        this.overlay?.invalidateImages();
         this.refreshNotes();
       }
     });
+  }
+
+  // ---- Image placements ---------------------------------------------------
+  //
+  // An image placement is a Mark tagged "image" whose span is its bbox. The
+  // source is either an Excalidraw SVG the app owns or a vault-relative image
+  // path. Hover previews on note pins are unchanged; a placement is the
+  // always-visible variant.
+
+  private drawingPlacementItem(drawingId: string, at?: NoteAnchor): ContextMenuEntry {
+    const placed = this.hasDrawingPlacement(drawingId);
+    return {
+      label: placed ? "Hide drawing from page" : "Show drawing on page",
+      hint: "always visible",
+      onSelect: () =>
+        placed ? this.removeDrawingFromPage(drawingId) : this.placeDrawingOnPage(drawingId, at)
+    };
+  }
+
+  private hasDrawingPlacement(drawingId: string): boolean {
+    return this.marks().some(
+      (m) => isImage(m) && m.image?.source.kind === "drawing" && m.image.source.id === drawingId
+    );
+  }
+
+  private placeDrawingOnPage(drawingId: string, at?: NoteAnchor): void {
+    const existing = this.marks().find(
+      (m) => isImage(m) && m.image?.source.kind === "drawing" && m.image.source.id === drawingId
+    );
+    if (existing) {
+      this.selectEntry(existing.id, "mark");
+      return;
+    }
+    const note = this.notes.find((n) => n.drawing === drawingId);
+    const anchor = at ?? note?.at;
+    const page = anchor?.page ?? note?.page ?? this.view?.currentPage?.() ?? 0;
+    const span: Span = anchor
+      ? {
+          page,
+          x: Math.min(1 - 0.36, Math.max(0, anchor.x - 0.18)),
+          y: Math.min(1 - 0.28, Math.max(0, anchor.y - 0.14)),
+          w: 0.36,
+          h: 0.28
+        }
+      : { page, x: 0.32, y: 0.32, w: 0.36, h: 0.28 };
+    this.addImageMark({ source: { kind: "drawing", id: drawingId } }, span);
+  }
+
+  private removeDrawingFromPage(drawingId: string): void {
+    const ids = this.marks()
+      .filter((m) => isImage(m) && m.image?.source.kind === "drawing" && m.image.source.id === drawingId)
+      .map((m) => m.id);
+    for (const id of ids) this.overlay?.remove(id);
+    if (ids.length) void this.persist();
+  }
+
+  // Explorer "Place on current page": the vault path is stored as-is, so the
+  // image stays where the user keeps it and follows edits to that file.
+  private placeImageOnPage(path: string): void {
+    const page = this.view?.currentPage?.() ?? this.view?.surfaces[0]?.index ?? 0;
+    this.addImageMark(
+      { source: { kind: "vault", path } },
+      { page, x: 0.32, y: 0.32, w: 0.36, h: 0.28 }
+    );
+  }
+
+  private addImageMark(ref: ImageRef, span: Span): void {
+    const overlay = this.overlay;
+    if (!overlay) return;
+    const mark: Mark = {
+      kind: "mark",
+      id: newMarkId(),
+      tags: ["image"],
+      label: "",
+      spans: [span],
+      image: ref,
+      owner: PAGE_OWNER,
+      revealed: false
+    };
+    this.entities.push(mark);
+    overlay.setMarks(this.marks());
+    this.selectEntry(mark.id, "mark");
+    void this.persist();
+  }
+
+  // Double-clicking a drawing placement reopens its canvas when the drawing is
+  // attached to a note. A standalone vault image has nothing to open in-app.
+  private openImageMark(id: string): void {
+    const source = this.markById(id)?.image?.source;
+    if (!source || source.kind !== "drawing") return;
+    const note = this.notes.find((n) => n.drawing === source.id);
+    if (note) void this.openDrawingTarget(note.targetKind, note.target);
+  }
+
+  // Resolves a placement's source to something an <img> can load. Drawings use
+  // the rendered SVG as a data URL; vault images become object URLs (revoked
+  // when the document changes). Missing files resolve to null, not an error.
+  private async imageUrl(source: ImageSource): Promise<string | null> {
+    const key = imageKey(source);
+    if (this.imageSourceCache.has(key)) return this.imageSourceCache.get(key) ?? null;
+    let url: string | null = null;
+    if (source.kind === "drawing") {
+      const svg = await this.drawings?.readSvg(source.id);
+      url = svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : null;
+    } else {
+      url = await this.readVaultImageUrl(source.path);
+    }
+    this.imageSourceCache.set(key, url);
+    return url;
+  }
+
+  private async readVaultImageUrl(path: string): Promise<string | null> {
+    const root = this.vault?.handle;
+    if (!root) return null;
+    const segments = path.split("/").filter(Boolean);
+    const name = segments.pop();
+    if (!name || segments.some((s) => s === "." || s === "..")) return null;
+    try {
+      let dir = root;
+      for (const seg of segments) dir = await dir.getDirectoryHandle(seg);
+      const file = await dir.getFileHandle(name);
+      return URL.createObjectURL(await file.getFile());
+    } catch {
+      return null;
+    }
+  }
+
+  private clearImageCache(): void {
+    for (const url of this.imageSourceCache.values()) {
+      if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+    }
+    this.imageSourceCache.clear();
   }
 
   // A pin: a note with nothing under it, so it carries its own point. The id is
@@ -2751,6 +3195,7 @@ export class App {
         hint: "excalidraw",
         onSelect: () => void this.openDrawingTarget("point", id)
       },
+      ...(note.drawing ? [this.drawingPlacementItem(note.drawing, note.at)] : []),
       "separator",
       { label: "Delete note", danger: true, onSelect: () => void this.deleteNote(id) }
     ];
@@ -3047,11 +3492,29 @@ export class App {
   private async persistNotes(): Promise<void> {
     if (!this.store || !this.view || !this.currentPath) return;
     await this.store.saveNotes(this.currentPath, this.view.kind, this.notes);
-    const live = new Set(this.notes.flatMap((n) => (n.drawing ? [n.drawing] : [])));
+    this.pruneDrawings();
+  }
+
+  // Drawing files are app-owned, so they are removed when the last reference
+  // goes away. A drawing can be referenced by a note (hover preview) and/or an
+  // image placement (always visible), so both are scanned.
+  private liveDrawingIds(): Set<string> {
+    const live = new Set<string>();
+    for (const n of this.notes) if (n.drawing) live.add(n.drawing);
+    for (const m of this.marks()) {
+      const source = m.image?.source;
+      if (source?.kind === "drawing") live.add(source.id);
+    }
+    return live;
+  }
+
+  private pruneDrawings(): void {
+    const live = this.liveDrawingIds();
     for (const id of this.knownDrawings) {
       if (!live.has(id)) {
         void this.drawings?.remove(id);
         this.thumbCache.delete(id);
+        this.imageSourceCache.delete(imageKey({ kind: "drawing", id }));
       }
     }
     this.knownDrawings = live;
@@ -3076,21 +3539,21 @@ export class App {
     hint = "markdown"
   ): ContextMenuEntry[] {
     const anchor = this.noteAnchor(kind, id);
-    const has = this.notes.some((n) => n.target === anchor.target);
-    return [
+    const note = this.notes.find((n) => n.target === anchor.target);
+    const items: ContextMenuEntry[] = [
       {
-        label: has ? "Edit note…" : "Add note…",
+        label: note ? "Edit note…" : "Add note…",
         hint,
         onSelect: () => this.openNoteTarget(kind, id, x, y)
       },
       {
-        label: this.notes.some((n) => n.target === anchor.target && n.drawing)
-          ? "Edit drawing…"
-          : "Add drawing…",
+        label: note?.drawing ? "Edit drawing…" : "Add drawing…",
         hint: "excalidraw",
         onSelect: () => void this.openDrawingTarget(kind, id)
       }
     ];
+    if (note?.drawing) items.push(this.drawingPlacementItem(note.drawing, note.at));
+    return items;
   }
 
   // Human-readable box text, used for titles and labels.
@@ -3869,6 +4332,7 @@ export class App {
     if (!this.store || !this.overlay || !this.view || !this.currentPath) return;
     this.syncMarksFromOverlay();
     await this.store.saveEntities(this.currentPath, this.view.kind, this.entities);
+    this.pruneDrawings();
   }
 
   // The overlay owns the marks array it mutates (push/remove/reveal), while
@@ -3888,6 +4352,7 @@ export class App {
     // Flushes a pending drawing against the document it belongs to before the
     // notes below are swapped out.
     void closeDrawingEditor();
+    this.loading = false;
     this.loadSeq++;
     this.loadAbort?.abort();
     this.loadAbort = null;

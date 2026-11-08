@@ -4,6 +4,7 @@ import {
   INK_WEIGHT,
   TEXT_COLOR,
   TEXT_WEIGHT,
+  isImage,
   isInk,
   isText,
   type Corners,
@@ -1120,6 +1121,9 @@ export class Player {
           ly += lineH;
         }
         ctx.restore();
+      } else if (isImage(m)) {
+        // Image placements are page content, not covers. Play mode does not
+        // rasterize them yet, so skip rather than paint an occlusion block.
       } else if (m.tags.includes("highlight")) {
         ctx.fillStyle = hexToRgba(m.color ?? "#f5c518", 0.3);
         ctx.fillRect(mx, my, mw, mh);

@@ -19,6 +19,10 @@ export interface Prefs {
   pinned: string[];
   expanded: string[];
   lastOpened: string | null;
+  // Open document tabs, in strip order, plus the path of the active one.
+  // Restored per vault on the next visit; paths are revalidated on boot.
+  openTabs: string[];
+  activeTab: string | null;
   // Panel layout, kept per vault. `leftCollapsed` hides the file explorer;
   // `railOpen`/`railTab` remember the right rail's visibility and active tab.
   leftCollapsed: boolean;
@@ -70,6 +74,8 @@ const DEFAULTS: Prefs = {
   pinned: [],
   expanded: [],
   lastOpened: null,
+  openTabs: [],
+  activeTab: null,
   leftCollapsed: false,
   railOpen: false,
   railTab: "outline",

@@ -2,7 +2,7 @@ import type { FsNode } from "../vault/types";
 import { icon } from "./icons";
 
 export interface ExplorerHandlers {
-  onOpen(path: string): void;
+  onOpen(path: string, newTab?: boolean): void;
   onTogglePin(path: string): void;
   onExpandedChange(expanded: string[]): void;
   // Which items a file offers is the app's call, not the tree's.
@@ -150,7 +150,12 @@ export class Explorer {
     item.appendChild(star);
 
     if (this.active === node.path) item.classList.add("active");
-    item.addEventListener("click", () => this.handlers.onOpen(node.path));
+    item.addEventListener("click", (e) => this.handlers.onOpen(node.path, e.metaKey || e.ctrlKey));
+    item.addEventListener("auxclick", (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault();
+      this.handlers.onOpen(node.path, true);
+    });
     item.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       this.handlers.onContextMenu(node.path, e.clientX, e.clientY);
