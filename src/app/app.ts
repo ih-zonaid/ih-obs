@@ -18,6 +18,7 @@ import {
 import { Overlay, type NotePin, type OverlayMode } from "../overlay/overlay";
 import { ReviewStore } from "../store/review";
 import { SidecarStore } from "../store/sidecar";
+import { installWebMcp } from "../webmcp";
 import { DrawingStore } from "../store/drawings";
 import { closeDrawingEditor, isDrawingEditorOpen, openDrawingEditor } from "../ui/drawingEditor";
 import {
@@ -389,6 +390,22 @@ export class App {
       true
     );
     void this.boot();
+    this.installWebMcp();
+  }
+
+  // Read-only WebMCP tools (src/webmcp). The host is a thin facade over live
+  // app state, so tools always see the current vault and tabs.
+  private installWebMcp(): void {
+    installWebMcp({
+      vaultName: () => this.vault?.label ?? null,
+      tree: async () => (this.vault ? this.treeForVault() : null),
+      openTabs: () => ({ paths: this.tabs.map((t) => t.path), active: this.currentPath }),
+      sidecar: async (path) => {
+        const adapter = pickAdapter(path);
+        if (!adapter || !this.store) return null;
+        return this.store.load(path, adapter.kind);
+      }
+    });
   }
 
   // ---- Entity accessors --------------------------------------------------
