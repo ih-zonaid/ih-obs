@@ -35,7 +35,8 @@ const OUTLINE_ICONS: Record<string, IconName> = {
   cancel: "x",
   play: "play",
   auto: "sparkles",
-  clear: "trash"
+  clear: "trash",
+  more: "ellipsis"
 };
 
 export interface OutlineHandlers {
@@ -77,7 +78,10 @@ function playVerb(role: BoxTag, counts: DeckCounts, isMarker: boolean): string {
   return "play cards here";
 }
 
-const TOOLS: DrawTool[] = ["concept", "questions", "question", "frame", "marker", "split"];
+// Frame and anchor are the everyday tools and stay visible; the rest sit behind
+// the "more" toggle.
+const PRIMARY_TOOLS: DrawTool[] = ["frame", "marker"];
+const MORE_TOOLS: DrawTool[] = ["concept", "questions", "question", "split"];
 
 export class Outline {
   private readonly root: HTMLElement;
@@ -85,6 +89,7 @@ export class Outline {
   private active: string | null = null;
   private editingId: string | null = null;
   private tool: DrawTool | null = null;
+  private moreOpen = false;
   private entities: Entity[] = [];
   private readonly collapsed = new Set<string>();
   private readonly rows = new Map<string, HTMLElement>();
@@ -164,9 +169,7 @@ export class Outline {
     row.appendChild(fold);
     head.appendChild(row);
 
-    const tools = document.createElement("div");
-    tools.className = "outline-actions";
-    for (const tool of TOOLS) {
+    const toolBtn = (tool: DrawTool): HTMLButtonElement => {
       const title =
         tool === "marker"
           ? "place an anchor line"
@@ -178,9 +181,37 @@ export class Outline {
       const b = this.btn(tool, title, () => this.toggleTool(tool));
       b.dataset.tool = tool;
       b.classList.toggle("active", this.tool === tool);
-      tools.appendChild(b);
-    }
+      return b;
+    };
+    // An active tool that lives under "more" keeps the section open so the
+    // user can see what is armed.
+    const showMore = this.moreOpen || (this.tool !== null && MORE_TOOLS.includes(this.tool));
+    const tools = document.createElement("div");
+    tools.className = "outline-actions";
+    for (const tool of PRIMARY_TOOLS) tools.appendChild(toolBtn(tool));
+    const more = this.btn("more", showMore ? "hide other tools" : "more tools", () => {
+      this.moreOpen = !showMore;
+      this.render(this.entities);
+    });
+    more.classList.toggle("active", showMore);
+    tools.appendChild(more);
     head.appendChild(tools);
+
+    if (showMore) {
+      const extra = document.createElement("div");
+      extra.className = "outline-actions outline-more";
+      for (const tool of MORE_TOOLS) extra.appendChild(toolBtn(tool));
+      const play = this.btn("play", "play the selected row", () => this.playActive());
+      play.disabled = !this.active;
+      extra.append(
+        play,
+        this.btn("auto", "auto-segment the selected questions container", () =>
+          this.handlers.onAutoSegment()
+        ),
+        this.btn("clear", "clear all boxes and anchors", () => this.handlers.onClear())
+      );
+      head.appendChild(extra);
+    }
 
     if (this.tool === "split") {
       const bar = document.createElement("div");
@@ -196,18 +227,6 @@ export class Outline {
       head.appendChild(bar);
     }
 
-    const actions = document.createElement("div");
-    actions.className = "outline-actions";
-    const play = this.btn("play", "play the selected row", () => this.playActive());
-    play.disabled = !this.active;
-    actions.append(
-      play,
-      this.btn("auto", "auto-segment the selected questions container", () =>
-        this.handlers.onAutoSegment()
-      ),
-      this.btn("clear", "clear all boxes and anchors", () => this.handlers.onClear())
-    );
-    head.appendChild(actions);
     return head;
   }
 

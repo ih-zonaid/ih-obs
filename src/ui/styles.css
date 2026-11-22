@@ -2056,9 +2056,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 .tb-dock > * { flex: 0 0 auto; }
 /* The "all tools" grid button only exists in the mobile bottom bar. */
 .tb-tools-btn { display: none !important; }
-/* The combined outline/notes panel button is a phone affordance; on desktop the
-   two labelled toggles live inline, so it stays hidden. */
-.tb-rail-toggle { display: none !important; }
 /* Wins over the mobile inline rule below (higher specificity): the toggle is
    hidden while no document is open, on every screen size. */
 .tb-rail-toggle.tb-doc-hidden { display: none !important; }

@@ -44,6 +44,8 @@ interface ToolbarItem {
   // live directly in the toolbar; the action tools live in `.tb-dock`, which is
   // inline on desktop and a fixed bottom bar on mobile.
   home: HTMLElement;
+  // Lives in the "more" menu at every width, never inline in the row.
+  tucked?: boolean;
 }
 
 export class Toolbar {
@@ -194,15 +196,9 @@ export class Toolbar {
     );
     const reveal = this.iconCtrl(
       "eye",
-      "toggle reveal of the current page's marks",
-      { label: "reveal" },
+      "reveal or hide all marks",
+      { label: "reveal / hide all" },
       () => this.h.onToggleReveal()
-    );
-    const hideAll = this.iconCtrl(
-      "eye-off",
-      "hide all marks",
-      { label: "hide all" },
-      () => this.h.onRevealAll(false)
     );
     const textDebug = this.iconCtrl(
       "type",
@@ -217,26 +213,14 @@ export class Toolbar {
       () => this.toggleShareContext()
     );
     const save = this.iconCtrl("save", "save now", { label: "save" }, () => this.h.onSave());
-    const outlineBtn = this.iconCtrl(
-      "list",
-      "toggle the outline panel",
-      { extra: "tb-outline-toggle", label: "outline" },
-      () => this.toggleOutline()
-    );
-    const notesBtn = this.iconCtrl(
-      "note",
-      "toggle the notes panel",
-      { extra: "tb-notes-toggle", label: "notes" },
-      () => this.toggleNotes()
-    );
     // One button that opens the right panel (outline or notes) to its last tab,
     // or closes it. Primarily a phone affordance so the rail is reachable from
     // the always-visible header without opening the all-tools sheet; hidden on
     // desktop where the two labelled toggles already live inline.
     const railBtn = this.iconCtrl(
       "panel-right",
-      "toggle the outline / notes panel",
-      { extra: "tb-rail-toggle", label: "panel" },
+      "open right sidebar",
+      { extra: "tb-rail-toggle", label: "right sidebar" },
       () => this.h.onToggleRail()
     );
     const theme = this.iconCtrl(
@@ -257,7 +241,6 @@ export class Toolbar {
     this.addItem(home, false);
     this.addItem(files, false);
     this.addItem(search, true);
-    this.addItem(vault, true);
     this.addItem(title, false);
     this.addItem(page, false);
     this.addItem(zoomBox, false);
@@ -274,8 +257,6 @@ export class Toolbar {
     this.dock.className = "tb-dock hidden";
     this.root.appendChild(this.dock);
 
-    this.addItem(outlineBtn, true);
-    this.addItem(notesBtn, true);
     // Docked action tools: they stay visible on desktop too and never demote
     // (the mobile bottom bar needs its primary actions pinned).
     this.addDockItem(occlude);
@@ -284,15 +265,16 @@ export class Toolbar {
     this.addDockItem(pen);
     this.addDockItem(textBox);
     this.addDockItem(reveal);
-    this.addDockItem(hideAll);
     // Inspect is a debugging aid, not a primary action: keep it demotable so it
     // lands in the "more" popover / all-tools sheet instead of the bottom bar.
-    this.addItem(inspect, true);
-    this.addItem(save, true);
-    this.addItem(textDebug, true);
-    this.addItem(shareContext, true);
-    this.addItem(pageMode, true);
-    this.addItem(theme, true);
+    // Everything below is occasional: tucked into the "more" menu at all widths.
+    this.addTucked(pageMode);
+    this.addTucked(theme);
+    this.addTucked(inspect);
+    this.addTucked(textDebug);
+    this.addTucked(shareContext);
+    this.addTucked(save);
+    this.addTucked(vault);
 
     this.overflowBtn = this.iconCtrl(
       "ellipsis",
@@ -328,6 +310,12 @@ export class Toolbar {
     this.applyState();
     this.observeSize();
     this.scheduleRelayout();
+  }
+
+  // A control that always lives in the "more" menu: reachable, never in the row.
+  private addTucked(el: HTMLElement): void {
+    this.items.push({ el, movable: true, home: this.root, tucked: true });
+    this.root.appendChild(el);
   }
 
   private addItem(el: HTMLElement, movable: boolean): void {
@@ -438,6 +426,11 @@ export class Toolbar {
       return;
     }
 
+    // Tucked controls go straight into the menu; the button stays visible as
+    // long as any of them is shown (some start hidden until a document needs them).
+    for (const it of this.items) if (it.tucked) this.overflowMenu.appendChild(it.el);
+    this.overflowBtn.classList.remove("hidden");
+
     // Desktop: the dock floats back to its place on the right, just after the
     // flexible spacer, so the drawing tools group with the other view actions.
     this.root.querySelector(".tb-spacer")?.after(this.dock);
@@ -464,7 +457,6 @@ export class Toolbar {
       const keepInline =
         el === this.overflowBtn ||
         el.dataset.action === "go-home" ||
-        el.id === "tb-vault" ||
         el.id === "tb-title" ||
         el.id === "tb-page" ||
         el.id === "tb-zoombox" ||
@@ -609,7 +601,13 @@ export class Toolbar {
 
   // The combined panel button lights while the rail (either tab) is open.
   setRailActive(on: boolean): void {
-    this.root.querySelector(".tb-rail-toggle")?.classList.toggle("active", on);
+    const btn = this.root.querySelector<HTMLElement>(".tb-rail-toggle");
+    if (!btn) return;
+    btn.classList.toggle("active", on);
+    const title = on ? "close right sidebar" : "open right sidebar";
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+    btn.dataset.label = title;
   }
 
   toggleExplorer(): void {
