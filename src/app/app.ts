@@ -21,7 +21,8 @@ import { resolveIdentity, sourceOf } from "../learner/identity";
 import { AccountController } from "../sync/account";
 import { openSignIn } from "../ui/signIn";
 import { LearnerStore } from "../learner/store";
-import { MirrorWriter, readMirror, type MirrorTarget } from "../learner/mirror";
+import { MirrorWriter, moveBesideMirrors, readMirror, type MirrorTarget } from "../learner/mirror";
+import { fileExists } from "../vault/fs";
 import type { ReviewRow } from "../srs/row";
 import { SidecarStore } from "../store/sidecar";
 import { migrateDataDir } from "../store/dataDir";
@@ -1415,6 +1416,10 @@ export class App {
     this.toolbar.setPageModeVisible(view.kind === "pdf" || view.kind === "image");
     this.applyTextDebug();
     this.openRailFor(view);
+    // A document moved or renamed outside the app has lost its sidecar's
+    // path-derived name; find it by hash and re-file it before loading.
+    await this.relinkSidecar(path, view.kind, handle);
+    if (seq !== this.loadSeq) return;
     await this.attachOverlay(view, path, seq);
     // A tab switch during the sidecar read supersedes this load; the newer load
     // owns the viewer now, so leave its state alone.
@@ -2853,9 +2858,15 @@ export class App {
     try {
       const [model, source] = await Promise.all([
         this.store.load(path, kind),
-        handle.getFile().then((file) => sourceOf(path, file))
+        handle.getFile().then((file) => sourceOf(`${this.vault!.id}|${path}`, file))
       ]);
       const identity = resolveIdentity(model, source);
+      // Annotations without a recorded hash cannot be found after a move, so
+      // record it now rather than waiting for the next edit. Only for real
+      // annotations: opening a bare PDF must not create a sidecar for it.
+      if (identity.filled && (model.entities.length || model.notes.length)) {
+        await this.store.persist(path);
+      }
       if (identity.mismatch) {
         console.warn(`${path}: annotations were authored against a different version of this file`);
       }
@@ -2878,6 +2889,27 @@ export class App {
     this.mirror.schedule(this.mirrorTarget(path, deck, learner), () => learner.snapshot(deck));
     if (seq !== this.loadSeq || learner !== this.learner) return;
     this.currentDeck = deck;
+  }
+
+  /**
+   * Re-files the sidecar of a document that was moved, renamed or copied
+   * outside the app (see SidecarStore.relink). Cheap when nothing moved: one
+   * name lookup; the hash (cached) and the index scan run only on a miss.
+   */
+  private async relinkSidecar(path: string, kind: DocView["kind"], handle: FileSystemFileHandle): Promise<void> {
+    const store = this.store;
+    const vault = this.vault;
+    if (!store || !vault || kind === "json") return;
+    try {
+      if (await store.exists(path)) return;
+      const source = await sourceOf(`${vault.id}|${path}`, await handle.getFile());
+      const result = await store.relink(path, kind, source.sha256, vault.id, (p) => fileExists(vault.handle, p));
+      if (!result) return;
+      console.info(`${path}: annotations ${result.moved ? "moved" : "copied"} from ${result.from}`);
+      if (result.moved && vault.single) await moveBesideMirrors(vault.handle, result.from, path);
+    } catch (err) {
+      console.error(`${path}: could not look for moved annotations`, err);
+    }
   }
 
   /**

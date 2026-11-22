@@ -1,3 +1,4 @@
+import { kvGet, kvSet } from "../store/kv";
 import type { DocSource, Sidecar } from "../store/schema";
 
 // Deck identity. Progress is keyed by `deckId`, which an authored sidecar
@@ -18,14 +19,33 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   return hex;
 }
 
-/** Hash of a document file, cached by path + size + mtime for this session. */
-export function sourceOf(path: string, file: File): Promise<DocSource> {
-  const key = `${path}|${file.size}|${file.lastModified}`;
-  let p = hashes.get(key);
+interface StoredHash {
+  size: number;
+  mtime: number;
+  sha256: string;
+}
+
+/**
+ * Hash of a document file. Reading a large PDF in full is the expensive part,
+ * so the result is kept, per `key` (vault id + path), until the file's size or
+ * modified time changes: in memory for the session, and in kv across sessions.
+ */
+export function sourceOf(key: string, file: File): Promise<DocSource> {
+  const memo = `${key}|${file.size}|${file.lastModified}`;
+  let p = hashes.get(memo);
   if (!p) {
-    p = file.arrayBuffer().then(async (buf) => ({ sha256: await sha256Hex(buf), bytes: file.size }));
-    hashes.set(key, p);
-    p.catch(() => hashes.delete(key));
+    p = (async () => {
+      const storeKey = `ihobs.hash:${key}`;
+      const known = await kvGet<StoredHash>(storeKey);
+      if (known && known.size === file.size && known.mtime === file.lastModified && /^[0-9a-f]{64}$/.test(known.sha256)) {
+        return { sha256: known.sha256, bytes: file.size };
+      }
+      const sha256 = await sha256Hex(await file.arrayBuffer());
+      await kvSet(storeKey, { size: file.size, mtime: file.lastModified, sha256 } satisfies StoredHash);
+      return { sha256, bytes: file.size };
+    })();
+    hashes.set(memo, p);
+    p.catch(() => hashes.delete(memo));
   }
   return p;
 }
@@ -39,16 +59,20 @@ export interface DeckIdentity {
   // The sidecar names a different file than the one opened: the deck was
   // authored against another version of the document.
   mismatch: boolean;
+  // `deckId` or `source` was missing and has just been filled in on the model.
+  // The caller persists it when the sidecar holds real annotations, so the file
+  // can be found by hash after the document is moved or renamed.
+  filled: boolean;
 }
 
 /**
  * Resolves a sidecar's deck id and fills in any missing identity fields on the
- * in-memory model. Nothing is written here: the fields reach disk with the
- * next authored save, and until then the derived id is recomputed identically.
+ * in-memory model. Nothing is written here (see `filled`).
  */
 export function resolveIdentity(model: Sidecar, source: DocSource): DeckIdentity {
   const mismatch = !!model.source && model.source.sha256 !== source.sha256;
+  const filled = !model.source || !model.deckId;
   if (!model.source) model.source = source;
   if (!model.deckId) model.deckId = derivedDeckId(model.source);
-  return { deckId: model.deckId, mismatch };
+  return { deckId: model.deckId, mismatch, filled };
 }

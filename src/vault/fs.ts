@@ -54,3 +54,17 @@ export async function resolveDir(
   }
   return dir;
 }
+
+/** Whether a vault-relative file path exists. Never creates anything. */
+export async function fileExists(root: FileSystemDirectoryHandle, path: string): Promise<boolean> {
+  const parts = path.split("/").filter(Boolean);
+  if (!parts.length) return false;
+  try {
+    let dir = root;
+    for (const seg of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(seg);
+    await dir.getFileHandle(parts[parts.length - 1]);
+    return true;
+  } catch {
+    return false;
+  }
+}

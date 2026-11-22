@@ -133,3 +133,34 @@ function key(t: MirrorTarget): string {
   if (!v) vaultIds.set(t.vault, (v = nextVault++));
   return `${v}|${t.profile}|${t.beside ? t.docPath : t.deck}`;
 }
+
+/**
+ * Single-file mode names the progress copy after the document, so when a
+ * document's annotations are relinked after a rename, its progress copies
+ * follow: `<old>.progress[.<profile>].json` → `<new>.progress[.<profile>].json`.
+ * Never overwrites an existing file. (Vault mode needs nothing: those files
+ * are named by deck id.)
+ */
+export async function moveBesideMirrors(dir: FileSystemDirectoryHandle, oldDoc: string, newDoc: string): Promise<void> {
+  const oldBase = `${oldDoc.replace(/[\\/]/g, "__")}.progress`;
+  const newBase = `${newDoc.replace(/[\\/]/g, "__")}.progress`;
+  const moves: [string, string][] = [];
+  for await (const [name, handle] of (dir as FileSystemDirectoryHandle & {
+    entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
+  }).entries()) {
+    if (handle.kind !== "file" || !name.startsWith(oldBase) || !name.endsWith(".json")) continue;
+    const rest = name.slice(oldBase.length);
+    if (rest === ".json" || /^\.[^.]+\.json$/.test(rest)) moves.push([name, newBase + rest]);
+  }
+  for (const [from, to] of moves) {
+    try {
+      await dir.getFileHandle(to);
+      continue; // the new name already has a copy; leave both
+    } catch {
+      /* free: move it */
+    }
+    const text = await readText(await dir.getFileHandle(from));
+    await writeText(dir, to, text);
+    await dir.removeEntry(from);
+  }
+}
