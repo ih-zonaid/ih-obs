@@ -134,6 +134,7 @@ body {
 .tb-zoombox.hidden { display: none; }
 .tb-text-debug.hidden { display: none; }
 [data-action="toggle-page-mode"].hidden { display: none; }
+.tb-account.hidden { display: none; }
 .tb-zoom-btn { min-width: 52px; text-align: center; }
 .tb-page {
   display: flex;
@@ -2273,3 +2274,43 @@ body.resizing { cursor: col-resize; user-select: none; }
    square with a pen, against the blue round pin. */
 .ihobs-note-pin.drawing { background: #f5a524; border-radius: 5px; width: 19px; height: 19px; }
 .ihobs-note-pin.drawing:hover { background: #ffc15c; }
+
+/* ---- Sign-in dialog ------------------------------------------------------ */
+.signin {
+  width: min(380px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-2);
+  color: var(--fg);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+.signin::backdrop { background: rgba(0, 0, 0, 0.45); }
+.signin-form { display: flex; flex-direction: column; gap: 12px; padding: 20px; margin: 0; }
+.signin-title { margin: 0; font-size: 16px; font-weight: 600; }
+.signin-sub { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--fg-dim); }
+.signin-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--fg-dim); }
+.signin-field input {
+  font: inherit;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.signin-field input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.signin-error { margin: 0; font-size: 12.5px; color: #e5707a; }
+.signin-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+.signin-btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--fg);
+  cursor: pointer;
+}
+.signin-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.signin-btn:disabled { opacity: 0.6; cursor: default; }

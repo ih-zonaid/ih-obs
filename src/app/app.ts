@@ -18,7 +18,8 @@ import {
 import { Overlay, type NotePin, type OverlayMode } from "../overlay/overlay";
 import { readLegacyReview } from "../store/review";
 import { resolveIdentity, sourceOf } from "../learner/identity";
-import { ANON_PROFILE, deviceId } from "../learner/profile";
+import { AccountController } from "../sync/account";
+import { openSignIn } from "../ui/signIn";
 import { LearnerStore } from "../learner/store";
 import type { ReviewRow } from "../srs/row";
 import { SidecarStore } from "../store/sidecar";
@@ -309,6 +310,17 @@ export class App {
   // Study progress for the active profile (signed out: "anon"). Not tied to a
   // vault: it is keyed by deck id, so it follows documents across vaults.
   private learner: LearnerStore | null = null;
+  // Sign-in and sync. Decides which profile `learner` is for; inert (always the
+  // signed-out profile) in a build with no sync server.
+  private readonly account = new AccountController({
+    useLearner: (store) => this.useLearner(store),
+    confirmMerge: async (count, email) =>
+      window.confirm(
+        `This device has ${count} review${count === 1 ? "" : "s"} recorded while signed out.\n\n` +
+          `Add them to ${email}? (Cancel keeps them on this device, signed out.)`
+      ),
+    onAccountChange: () => this.renderAccount()
+  });
   // Deck id of the open document, once its identity has been resolved.
   private currentDeck: string | null = null;
   private drawings: DrawingStore | null = null;
@@ -506,7 +518,7 @@ export class App {
     this.applyDebugParam();
 
     await this.migrateLegacy();
-    this.useLearner(new LearnerStore(ANON_PROFILE, await deviceId()));
+    await this.account.start();
     this.vaults = await listVaults();
 
     if (!this.vaults.length) {
@@ -661,7 +673,8 @@ export class App {
       onToggleOutline: () => this.toggleRail("outline"),
       onToggleNotes: () => this.toggleRail("notes"),
       onToggleRail: () => this.toggleRailPanel(),
-      onToolMenu: (action, x, y) => this.openToolMenu(action, x, y)
+      onToolMenu: (action, x, y) => this.openToolMenu(action, x, y),
+      onAccount: () => this.openAccount()
     });
 
     this.buildActivityBar();
@@ -2735,6 +2748,62 @@ export class App {
     if (row.due - now < DAY_MS) this.player.enqueueRelearn(id, row.due);
     // Counts (and the grade previews for the rest of the session) shifted.
     this.refreshOutline();
+  }
+
+  private renderAccount(): void {
+    if (!this.account.enabled) {
+      this.toolbar.setAccount(null);
+      return;
+    }
+    const user = this.account.user;
+    if (!user) {
+      this.toolbar.setAccount("sign in", "sign in to sync study progress");
+      return;
+    }
+    this.toolbar.setAccount(user.email, `${user.email}: ${this.syncLabel()}`);
+  }
+
+  private syncLabel(): string {
+    const s = this.account.status;
+    if (!s) return "not syncing";
+    if (s.state === "syncing") return "syncing…";
+    if (s.state === "offline") return "offline, will sync when back";
+    if (s.state === "error") return `sync error: ${s.message}`;
+    return `synced ${new Date(s.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  }
+
+  private openAccount(): void {
+    const user = this.account.user;
+    if (!user) {
+      void openSignIn((mode, email, password) => this.account.signIn(mode, email, password));
+      return;
+    }
+    // The control usually sits in the overflow menu, which has closed by now;
+    // anchor the menu under the toolbar's right edge.
+    const bar = this.shell.root.querySelector(".toolbar")?.getBoundingClientRect();
+    const x = (bar?.right ?? window.innerWidth) - 8;
+    const y = (bar?.bottom ?? 44) + 4;
+    openContextMenu(
+      {
+        title: user.email,
+        items: [
+          { label: this.syncLabel(), onSelect: () => {}, disabled: true },
+          { label: "Sync now", onSelect: () => this.account.syncNow() },
+          { label: "Sign out", onSelect: () => void this.account.signOut(false) },
+          {
+            label: "Sign out and remove progress from this device",
+            danger: true,
+            onSelect: () => {
+              if (window.confirm("Remove this account's study progress from this device? It stays in your account.")) {
+                void this.account.signOut(true);
+              }
+            }
+          }
+        ]
+      },
+      x,
+      y
+    );
   }
 
   /**

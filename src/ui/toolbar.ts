@@ -24,6 +24,9 @@ export interface ToolbarHandlers {
   onToggleNotes(): void;
   // One button that opens the right panel to its last-used tab, or closes it.
   onToggleRail(): void;
+  // The account control (sign in, or the signed-in account's menu). Only shown
+  // when the build has a sync server.
+  onAccount?(): void;
   // Right-click on a tool button opens that tool's options at the pointer. The
   // toolbar passes the button's data-action so the app can route it; tools with
   // no options simply never register a context handler and never emit this.
@@ -229,6 +232,12 @@ export class Toolbar {
       { action: "toggle-theme", label: "theme" },
       () => this.h.onToggleTheme()
     );
+    const account = this.iconCtrl(
+      "user",
+      "sign in to sync study progress",
+      { extra: "tb-account hidden", action: "account", label: "sign in" },
+      () => this.h.onAccount?.()
+    );
     const pageMode = this.iconCtrl(
       "contrast",
       "page tone: normal → invert → warm dim (darken a scanned book)",
@@ -275,6 +284,7 @@ export class Toolbar {
     this.addTucked(shareContext);
     this.addTucked(save);
     this.addTucked(vault);
+    this.addTucked(account);
 
     this.overflowBtn = this.iconCtrl(
       "ellipsis",
@@ -745,6 +755,20 @@ export class Toolbar {
     el.title = title;
     el.setAttribute("aria-label", title);
     el.dataset.label = `page tone: ${name}`;
+  }
+
+  /** `null` hides the control (no sync server); otherwise its menu label. */
+  setAccount(label: string | null, title?: string): void {
+    const el = this.root.querySelector<HTMLElement>('[data-action="account"]');
+    if (!el) return;
+    el.classList.toggle("hidden", label === null);
+    if (label !== null) {
+      el.dataset.label = label;
+      const t = title ?? label;
+      el.title = t;
+      el.setAttribute("aria-label", t);
+    }
+    this.scheduleRelayout();
   }
 
   setPageModeVisible(visible: boolean): void {
