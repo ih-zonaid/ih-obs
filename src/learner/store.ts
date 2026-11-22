@@ -52,6 +52,11 @@ export class LearnerStore {
     return p;
   }
 
+  /** The latest event per card of a loaded deck (what the vault copy holds). */
+  snapshot(deck: string): LearnerEvent[] {
+    return [...(this.latest.get(deck)?.values() ?? [])];
+  }
+
   /** Current schedule rows for a loaded deck; forgotten cards have none. */
   rows(deck: string): Record<string, ReviewRow> {
     const out: Record<string, ReviewRow> = {};

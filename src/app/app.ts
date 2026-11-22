@@ -21,6 +21,7 @@ import { resolveIdentity, sourceOf } from "../learner/identity";
 import { AccountController } from "../sync/account";
 import { openSignIn } from "../ui/signIn";
 import { LearnerStore } from "../learner/store";
+import { MirrorWriter, readMirror, type MirrorTarget } from "../learner/mirror";
 import type { ReviewRow } from "../srs/row";
 import { SidecarStore } from "../store/sidecar";
 import { installWebMcp } from "../webmcp";
@@ -323,6 +324,8 @@ export class App {
   });
   // Deck id of the open document, once its identity has been resolved.
   private currentDeck: string | null = null;
+  // Writes progress into the vault too, so clearing browser data loses nothing.
+  private readonly mirror = new MirrorWriter();
   private drawings: DrawingStore | null = null;
   // Drawing ids the open document's notes referenced at the last save, so a note
   // that disappears by any route (box delete, group merge, panel delete) takes
@@ -2816,10 +2819,19 @@ export class App {
     // Remote events (another device, another tab) can land at any time; redraw
     // the counts when they touch the open deck.
     next.onChange((decks) => {
-      if (this.currentDeck && decks.has(this.currentDeck)) this.refreshOutline();
+      if (!this.currentDeck || !decks.has(this.currentDeck)) return;
+      this.refreshOutline();
+      this.scheduleMirror();
     });
     const deck = this.currentDeck;
-    if (deck) void next.load(deck).then(() => this.currentDeck === deck && this.refreshOutline());
+    const path = this.currentPath;
+    if (deck && path) {
+      void (async () => {
+        await next.load(deck);
+        await this.mergeVaultCopy(path, deck, next);
+        if (this.currentDeck === deck) this.refreshOutline();
+      })();
+    }
   }
 
   /**
@@ -2851,14 +2863,51 @@ export class App {
     if (seq !== this.loadSeq) return;
     const learner = this.learner;
     await learner.load(deck);
+    await this.mergeVaultCopy(path, deck, learner);
     const flag = `legacy-imported:${deck}`;
     if (!(await learner.db.getMeta<boolean>(flag))) {
       const rows = await readLegacyReview(this.vault.handle, path, { beside: !!this.vault.single });
       if (rows) await learner.importRows(deck, rows);
       await learner.db.setMeta(flag, true);
     }
+    // Legacy rows just imported belong in the vault copy too.
+    this.mirror.schedule(this.mirrorTarget(path, deck, learner), () => learner.snapshot(deck));
     if (seq !== this.loadSeq || learner !== this.learner) return;
     this.currentDeck = deck;
+  }
+
+  /**
+   * Merges the vault copy of a deck's progress with the browser's, both ways:
+   * events only the file has (the browser lost them: cleared site data, a
+   * different browser) are adopted, then the file is rewritten from the result
+   * if it lacks anything. The deck must already be loaded in `learner`.
+   */
+  private async mergeVaultCopy(docPath: string, deck: string, learner: LearnerStore): Promise<void> {
+    if (!this.vault) return;
+    const target = this.mirrorTarget(docPath, deck, learner);
+    const disk = await readMirror(target);
+    this.mirror.known(target, disk.text);
+    if (disk.events.length) await learner.adopt(disk.events);
+    this.mirror.schedule(target, () => learner.snapshot(deck));
+  }
+
+  private mirrorTarget(docPath: string, deck: string, learner: LearnerStore): MirrorTarget {
+    return {
+      vault: this.vault!.handle,
+      beside: !!this.vault!.single,
+      docPath,
+      deck,
+      profile: learner.profile
+    };
+  }
+
+  // Queues a vault write of the open deck's progress. The target is captured
+  // now, so a document or account switch before it fires cannot redirect it.
+  private scheduleMirror(): void {
+    const learner = this.learner;
+    const deck = this.currentDeck;
+    if (!learner || !deck || !this.vault || !this.currentPath) return;
+    this.mirror.schedule(this.mirrorTarget(this.currentPath, deck, learner), () => learner.snapshot(deck));
   }
 
   /**
