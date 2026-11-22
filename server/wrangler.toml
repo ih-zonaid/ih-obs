@@ -1,0 +1,15 @@
+name = "ihobs-sync"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[vars]
+# Origins allowed to call the API: the app's dev server, the deployed app, and
+# the extension page (chrome-extension://<id>). Comma separated, or "*".
+ALLOWED_ORIGINS = "http://localhost:5173,http://localhost:4173"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ihobs"
+# Replace with the id printed by `npx wrangler d1 create ihobs`.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
