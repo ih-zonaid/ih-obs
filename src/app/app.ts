@@ -16,7 +16,11 @@ import {
   type VaultRecord
 } from "../host/idb";
 import { Overlay, type NotePin, type OverlayMode } from "../overlay/overlay";
-import { ReviewStore } from "../store/review";
+import { readLegacyReview } from "../store/review";
+import { resolveIdentity, sourceOf } from "../learner/identity";
+import { ANON_PROFILE, deviceId } from "../learner/profile";
+import { LearnerStore } from "../learner/store";
+import type { ReviewRow } from "../srs/row";
 import { SidecarStore } from "../store/sidecar";
 import { installWebMcp } from "../webmcp";
 import { DrawingStore } from "../store/drawings";
@@ -302,7 +306,11 @@ export class App {
   private vaults: VaultRecord[] = [];
   private vault: VaultRecord | null = null;
   private store: SidecarStore | null = null;
-  private reviewStore: ReviewStore | null = null;
+  // Study progress for the active profile (signed out: "anon"). Not tied to a
+  // vault: it is keyed by deck id, so it follows documents across vaults.
+  private learner: LearnerStore | null = null;
+  // Deck id of the open document, once its identity has been resolved.
+  private currentDeck: string | null = null;
   private drawings: DrawingStore | null = null;
   // Drawing ids the open document's notes referenced at the last save, so a note
   // that disappears by any route (box delete, group merge, panel delete) takes
@@ -498,6 +506,7 @@ export class App {
     this.applyDebugParam();
 
     await this.migrateLegacy();
+    this.useLearner(new LearnerStore(ANON_PROFILE, await deviceId()));
     this.vaults = await listVaults();
 
     if (!this.vaults.length) {
@@ -990,6 +999,7 @@ export class App {
     this.teardown();
     this.clearTabs();
     this.currentPath = null;
+    this.currentDeck = null;
     this.toolbar.setTitle("no document");
     this.toolbar.setZoom(1);
     this.toolbar.setVaultLabel(null);
@@ -1131,7 +1141,6 @@ export class App {
     // them in `.ihobs/`.
     const beside = !!rec.single;
     this.store = new SidecarStore(rec.handle, { beside });
-    this.reviewStore = new ReviewStore(rec.handle, { beside });
     this.drawings = new DrawingStore(rec.handle);
     this.prefs = new PrefsStore().withVault(rec.id);
     const prefs = await this.prefs.load();
@@ -1202,6 +1211,7 @@ export class App {
     this.teardown();
     this.clearTabs();
     this.currentPath = null;
+    this.currentDeck = null;
     this.toolbar.setTitle("no document");
     this.toolbar.setZoom(1);
     this.explorer.setActive(null);
@@ -1336,6 +1346,7 @@ export class App {
     this.explorer.setActive(path);
     this.explorer.revealActive();
     this.currentPath = path;
+    this.currentDeck = null;
     // On narrow screens the explorer is an overlay drawer; opening a document
     // should reveal it, so tuck the drawer away.
     if (window.matchMedia("(max-width: 900px)").matches && !this.leftCollapsed) {
@@ -1388,9 +1399,10 @@ export class App {
     // A tab switch during the sidecar read supersedes this load; the newer load
     // owns the viewer now, so leave its state alone.
     if (seq !== this.loadSeq) return;
-    // Review state is a second file; load it before the first outline render so
-    // deck badges are correct on open rather than after the first interaction.
-    if (this.reviewStore) await this.reviewStore.load(path);
+    // Progress is keyed by deck id, which needs the file's hash; resolve it and
+    // load progress before the first outline render so deck badges are correct
+    // on open rather than after the first interaction.
+    await this.attachDeck(path, view.kind, handle, seq);
     if (seq !== this.loadSeq) return;
     this.refreshOutline();
     await this.restoreScroll(path);
@@ -2630,8 +2642,8 @@ export class App {
    * can later pass any branch's cards through the same function.
    */
   private reviewOrder(items: PlayerItem[]): PlayerItem[] {
-    if (!this.reviewStore || !this.currentPath) return items;
-    const rows = this.reviewStore.rows(this.currentPath);
+    if (!this.currentDeck) return items;
+    const rows = this.reviewRows();
     const order = buildQueue(
       items.map((item) => item.id),
       rows,
@@ -2654,8 +2666,8 @@ export class App {
    * within a tier are shuffled, so a new card never overtakes an overdue one.
    */
   private reorderCards(ids: string[], random: boolean): string[] {
-    if (!this.reviewStore || !this.currentPath) return ids;
-    const rows = this.reviewStore.rows(this.currentPath);
+    if (!this.currentDeck) return ids;
+    const rows = this.reviewRows();
     const deck = buildQueue(ids, rows, Date.now());
     // buildQueue drops cards that are not ready, and a session only ever holds
     // ready ones; a short result means something unexpected, so keep the caller's
@@ -2671,19 +2683,16 @@ export class App {
    * the whole document rather than piling onto the day after this session.
    */
   private sessionWorkload(): ReturnType<typeof workloadFrom> | undefined {
-    if (!this.reviewStore || !this.currentPath) return undefined;
-    return workloadFrom(
-      this.reviewStore.reviewedIds(this.currentPath),
-      this.reviewStore.rows(this.currentPath),
-      Date.now()
-    );
+    if (!this.currentDeck) return undefined;
+    const rows = this.reviewRows();
+    return workloadFrom(Object.keys(rows), rows, Date.now());
   }
 
   /** Grade-button labels for a card, or null when it is not a mark. */
   private cardPreviews(id: string): Record<ReviewGrade, string> | null {
     const mark = this.markById(id);
     if (!mark) return null;
-    const rows = this.reviewStore?.rows(this.currentPath ?? "") ?? {};
+    const rows = this.reviewRows();
     const previews = previewIntervals({
       row: rows[id] ?? null,
       now: Date.now(),
@@ -2705,7 +2714,7 @@ export class App {
 
   /** Records a grade. The player has already advanced past the card. */
   private async gradeCard(grade: ReviewGrade, id: string): Promise<void> {
-    if (!this.reviewStore || !this.currentPath) return;
+    if (!this.learner || !this.currentDeck) return;
     const mark = this.markById(id);
     if (!mark) return;
     // Grading an uncarded mark is the inline rating path: the rating is the
@@ -2713,8 +2722,8 @@ export class App {
     // leaves the mark untouched.
     if (!isCard(mark)) this.setCard(id, {});
     const now = Date.now();
-    const row = await this.reviewStore.grade({
-      docPath: this.currentPath,
+    const row = await this.learner.grade({
+      deck: this.currentDeck,
       markId: id,
       grade,
       workload: this.sessionWorkload(),
@@ -2728,10 +2737,82 @@ export class App {
     this.refreshOutline();
   }
 
-  /** Forgets schedule state for marks that no longer exist. */
+  /**
+   * Switches study progress to another profile's store (signed out, or a
+   * signed-in account). The open document's deck is reloaded from it.
+   */
+  private useLearner(next: LearnerStore): void {
+    this.learner?.close();
+    this.learner = next;
+    // Remote events (another device, another tab) can land at any time; redraw
+    // the counts when they touch the open deck.
+    next.onChange((decks) => {
+      if (this.currentDeck && decks.has(this.currentDeck)) this.refreshOutline();
+    });
+    const deck = this.currentDeck;
+    if (deck) void next.load(deck).then(() => this.currentDeck === deck && this.refreshOutline());
+  }
+
+  /**
+   * Resolves the open document's deck id and loads its progress. Also carries
+   * over a pre-sync review file the first time this profile sees the deck.
+   */
+  private async attachDeck(
+    path: string,
+    kind: DocView["kind"],
+    handle: FileSystemFileHandle,
+    seq: number
+  ): Promise<void> {
+    if (!this.store || !this.learner || !this.vault || kind === "json") return;
+    let deck: string;
+    try {
+      const [model, source] = await Promise.all([
+        this.store.load(path, kind),
+        handle.getFile().then((file) => sourceOf(path, file))
+      ]);
+      const identity = resolveIdentity(model, source);
+      if (identity.mismatch) {
+        console.warn(`${path}: annotations were authored against a different version of this file`);
+      }
+      deck = identity.deckId;
+    } catch (err) {
+      console.error(`Could not identify ${path}; progress is unavailable`, err);
+      return;
+    }
+    if (seq !== this.loadSeq) return;
+    const learner = this.learner;
+    await learner.load(deck);
+    const flag = `legacy-imported:${deck}`;
+    if (!(await learner.db.getMeta<boolean>(flag))) {
+      const rows = await readLegacyReview(this.vault.handle, path, { beside: !!this.vault.single });
+      if (rows) await learner.importRows(deck, rows);
+      await learner.db.setMeta(flag, true);
+    }
+    if (seq !== this.loadSeq || learner !== this.learner) return;
+    this.currentDeck = deck;
+  }
+
+  /**
+   * The open deck's schedule rows, restricted to marks that still exist. Rows
+   * for marks an authored revision removed stay in the log (a later revision
+   * may bring the mark back) but must not count toward due totals or workload.
+   */
+  private reviewRows(): Record<string, ReviewRow> {
+    if (!this.learner || !this.currentDeck) return {};
+    const all = this.learner.rows(this.currentDeck);
+    const live = new Set(this.marks().map((m) => m.id));
+    const out: Record<string, ReviewRow> = {};
+    for (const id in all) if (live.has(id)) out[id] = all[id];
+    return out;
+  }
+
+  /**
+   * Forgets schedule state for marks that were removed or stopped being cards.
+   * Recorded as `forget` events, so the clearing reaches other devices too.
+   */
   private async dropReviewRows(markIds: string[]): Promise<void> {
-    if (!this.reviewStore || !this.currentPath) return;
-    await this.reviewStore.drop(this.currentPath, markIds);
+    if (!this.learner || !this.currentDeck) return;
+    await this.learner.forget(this.currentDeck, markIds);
   }
 
   // ---- Decks ------------------------------------------------------------
@@ -2854,8 +2935,8 @@ export class App {
   // handles.
   private deckCounts(): Map<string, DeckCounts> {
     const out = new Map<string, DeckCounts>();
-    if (!this.reviewStore || !this.currentPath) return out;
-    const rows = this.reviewStore.rows(this.currentPath);
+    if (!this.currentDeck) return out;
+    const rows = this.reviewRows();
     const now = Date.now();
 
     const visit = (node: OutlineNode): Set<string> => {

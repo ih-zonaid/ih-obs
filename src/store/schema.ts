@@ -235,10 +235,24 @@ export interface SegmentRule {
   minHeightFraction: number;
 }
 
+// The document file an authored sidecar was made against. Lets a reader check
+// the deck matches the file they opened, and later find decks for a file.
+export interface DocSource {
+  sha256: string;
+  bytes: number;
+}
+
 export interface Sidecar {
   version: 6;
   doc: string;
   kind: DocKindSidecar;
+  // Stable identity of this authored deck. Learner progress is keyed by it
+  // (never by `doc`, which is a vault path and differs per machine), so it must
+  // never change once written. Absent in files from before it existed; the app
+  // then derives one from the document's hash (see learner/identity.ts) and it
+  // is written with the next authored save.
+  deckId?: string;
+  source?: DocSource;
   updatedAt: number;
   entities: Entity[];
   notes: Note[];
@@ -1267,6 +1281,13 @@ function migrateEntities(raw: unknown): Entity[] {
   return out;
 }
 
+function asDocSource(raw: unknown): DocSource | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const s = raw as Partial<DocSource>;
+  if (typeof s.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(s.sha256)) return undefined;
+  return { sha256: s.sha256, bytes: typeof s.bytes === "number" ? s.bytes : 0 };
+}
+
 // Migrates any supported version (1–6) to v6. Unknown shapes yield an empty
 // sidecar rather than throwing.
 export function migrate(raw: unknown, doc: string, kind: Sidecar["kind"]): Sidecar {
@@ -1282,6 +1303,8 @@ export function migrate(raw: unknown, doc: string, kind: Sidecar["kind"]): Sidec
     markers?: unknown;
     notes?: unknown;
     rule?: SegmentRule;
+    deckId?: unknown;
+    source?: unknown;
   };
   const v = data.version;
   if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6) {
@@ -1306,6 +1329,8 @@ export function migrate(raw: unknown, doc: string, kind: Sidecar["kind"]): Sidec
     version: 6,
     doc: data.doc ?? doc,
     kind: data.kind ?? kind,
+    deckId: typeof data.deckId === "string" && data.deckId ? data.deckId : undefined,
+    source: asDocSource(data.source),
     updatedAt: data.updatedAt ?? Date.now(),
     entities,
     notes: migrateNotes(data.notes),
