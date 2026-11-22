@@ -4,11 +4,13 @@ import {
   INK_COLOR,
   INK_WEIGHT,
   PAGE_OWNER,
+  TAGS,
   TEXT_COLOR,
   TEXT_WEIGHT,
   groupMembers,
   imageKey,
   isGrouped,
+  isHeading,
   isImage,
   isInk,
   isText,
@@ -26,6 +28,7 @@ import {
 } from "../store/schema";
 import type { Surface } from "../adapters/types";
 import { icon } from "../ui/icons";
+import { scrollIntoContainer, scrollParent } from "../ui/scroll";
 
 export type OverlayMode = "none" | "occlude" | "highlight" | "line" | "ink" | "text";
 
@@ -866,6 +869,41 @@ export class Overlay {
     if (!opts?.silent) this.options.onChange(this.marks);
   }
 
+  // Promotes a highlight to an outline entry (`label` is its title) or, with
+  // null, takes it back out. The label survives demotion on purpose: promoting
+  // the same highlight again restores the name the user typed.
+  setHeading(id: string, label: string | null): void {
+    const r = this.marks.find((x) => x.id === id);
+    if (!r) return;
+    if (label === null) {
+      r.tags = r.tags.filter((t) => t !== TAGS.heading);
+    } else {
+      if (!r.tags.includes(TAGS.heading)) r.tags = [...r.tags, TAGS.heading];
+      r.label = label;
+    }
+    this.paint();
+    this.options.onChange(this.marks);
+  }
+
+  // Renames a mark's label (its outline title when it is a heading).
+  setLabel(id: string, label: string): void {
+    const r = this.marks.find((x) => x.id === id);
+    if (!r) return;
+    r.label = label;
+    this.options.onChange(this.marks);
+  }
+
+  // Scrolls the page so the mark is in view, for outline clicks.
+  scrollToMark(id: string): void {
+    for (const layer of this.layers.values()) {
+      const el = layer.querySelector<HTMLElement>(`[data-id="${id}"]`);
+      if (!el) continue;
+      const container = layer.closest<HTMLElement>(".viewer") ?? scrollParent(layer);
+      if (container) scrollIntoContainer(container, el, "center");
+      return;
+    }
+  }
+
   setOwner(id: string, owner: string): void {
     const r = this.marks.find((x) => x.id === id);
     if (!r) return;
@@ -1004,10 +1042,12 @@ export class Overlay {
         attached ? " attached" : ""
       }${this.inspect ? " inspect" : ""}`;
       el.dataset.owner = r.owner;
+      el.dataset.id = r.id;
       el.style.left = `${span.x * w}px`;
       el.style.top = `${span.y * h}px`;
       el.style.width = `${span.w * w}px`;
       el.style.height = `${span.h * h}px`;
+      if (isHeading(r)) el.classList.add("heading");
       if (markKind(r) === "occlusion") {
         el.style.background = r.color ?? DEFAULT_OCCLUSION_COLOR;
       } else {

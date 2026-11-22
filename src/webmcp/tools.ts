@@ -73,6 +73,7 @@ function slimOutline(nodes: OutlineNode[]): unknown[] {
     label: n.text || n.label,
     level: n.level,
     page: n.page + 1,
+    kind: n.kind,
     tags: n.tags,
     children: slimOutline(n.children)
   }));
@@ -111,8 +112,9 @@ export function createTools(host: WebMcpHost): WebMcpTool[] {
   const getDocumentOutline: WebMcpTool = {
     name: "get_document_outline",
     description:
-      "Outline of a document from its annotation sidecar: boxes and anchors as a nested tree " +
-      "(heading level, page, tags). Pages are 1-based. Read-only.",
+      "Outline of a document from its annotation sidecar: boxes, anchors and highlights marked as " +
+      "outline entries, as a nested tree in reading order (heading level, page, tags). Pages are " +
+      "1-based. Read-only.",
     inputSchema: {
       type: "object",
       properties: {

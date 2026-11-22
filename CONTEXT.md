@@ -222,7 +222,26 @@ comes from two sources, **geometric containment taking priority**:
    (question splits nest under their questions container).
 2. Markdown heading levels (`#`) nest the way they do in a document.
 
-Order is document position (page, then y).
+Order is **reading order**, not raw y: `readingOrder()` / `compareReading()` in
+`schema.ts` (page → slot → column → y). Side-by-side **frames** on a page form a
+band; its frames are columns read left to right, a full-width title above them
+reads first and a footer last. No frames → plain page-then-y, as before. Anything
+that orders the document (the outline, the section a loose card falls in,
+`sectionLoose` in `app.ts`) must use this one function or they will disagree.
+
+- A marker placed **inside a frame** spans that frame's width only (`anchorOf`'s
+  `column`), so reading order knows which column it belongs to. Outside every
+  frame it stays full width.
+- Frames never parent a marker and never nest under a heading: they are crop
+  masks, so markers stay flat in reading order.
+- **Highlights as outline entries**: a highlight tagged `"heading"` (`isHeading`)
+  is an outline row (`OutlineNode.kind === "mark"`) titled by `mark.label`, with
+  `#` levels as on a box. Made from the selection menu (**Highlight as outline
+  entry**, titled by the quoted text) or the mark menu (**Add to outline**, then
+  the title is typed in its outline row). Highlights only: an occlusion's title
+  would spell out its answer. The row has no counts, deck badge or play button.
+  The overlay owns live marks, so `refreshOutline` builds from `allEntities()`
+  and `syncOutlineHeadings` rebuilds only when the heading signature changes.
 
 ## 5. Features (current)
 

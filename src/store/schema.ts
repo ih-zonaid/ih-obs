@@ -74,11 +74,15 @@ export const TAGS = {
   highlight: "highlight",
   ink: "ink",
   text: "text",
-  image: "image"
+  image: "image",
+  // A highlight promoted to an outline entry. A tag, not a second entity: the
+  // mark keeps its geometry, color, notes and ownership, and its `label` is the
+  // outline row's title (leading `#`s are the heading level, as on a box).
+  heading: "heading"
 } as const;
 
 export type BoxTag = "anchor" | "frame" | "concept" | "questions" | "question" | "other";
-export type MarkTag = "occlusion" | "highlight" | "ink" | "text" | "image";
+export type MarkTag = "occlusion" | "highlight" | "ink" | "text" | "image" | "heading";
 // The two cover kinds drawn by the rectangle/line tools (ink is a stroke, not a
 // cover, and is handled separately).
 export type MarkKind = "occlusion" | "highlight";
@@ -314,6 +318,13 @@ export function isImage(e: Entity): boolean {
   return e.kind === "mark" && e.tags.includes(TAGS.image);
 }
 
+// A mark that stands in the outline. Only highlights are offered this (an
+// occlusion's label would spell out the answer it hides), but the predicate is
+// just the tag so a hand-edited sidecar still round-trips.
+export function isHeading(e: Entity): boolean {
+  return e.kind === "mark" && e.tags.includes(TAGS.heading);
+}
+
 // ---- Factories -------------------------------------------------------------
 
 function uid(prefix: string): string {
@@ -528,7 +539,15 @@ export function moveQuadEdge(box: Box, edge: Edge, dx: number, dy: number): void
 }
 
 // Anchor helpers: anchors are boxes whose geometry is a thin full-width line.
-export function anchorOf(page: number, y: number, label: string): Box {
+// `column` narrows the line from the whole page to one column (a frame's x
+// range), which is what lets reading order tell a left-column marker from a
+// right-column one. Omitted, the line is full width as before.
+export function anchorOf(
+  page: number,
+  y: number,
+  label: string,
+  column?: { x: number; w: number }
+): Box {
   return {
     kind: "box",
     id: newBoxId(),
@@ -537,9 +556,9 @@ export function anchorOf(page: number, y: number, label: string): Box {
     spans: [
       {
         page,
-        x: 0,
+        x: column?.x ?? 0,
         y: Math.max(0, y - ANCHOR_THICKNESS / 2),
-        w: 1,
+        w: column?.w ?? 1,
         h: ANCHOR_THICKNESS
       }
     ]
@@ -739,11 +758,114 @@ export function assignOwners(marks: Mark[], boxes: Box[], rehome = false): Mark[
   return marks;
 }
 
+// ---- Reading order ---------------------------------------------------------
+
+// Where an item sits in the order a person reads the document. Plain
+// "page, then y" is wrong on a multi-column page: a right-column line at the
+// top would outrank a left-column line lower down, though the left column is
+// read first. Frames are the user's own statement of the columns (a frame is
+// "one column of a two-column page"), so the order is derived from them:
+//
+//   page → slot → column → y
+//
+// Frames on a page that sit side by side form a *band*. Each band is one odd
+// slot (1, 3, 5…), its frames are its columns left to right, and anything that
+// falls between or around bands takes the even slot between them (0 above the
+// first band, 2 between the first and second, …). So a full-width title above
+// the columns reads first, the left column before the right, and a footer last.
+// A page with no frames has one slot and one column, which is exactly the old
+// page-then-y order, so documents that never drew a frame are unchanged.
+export interface ReadingPos {
+  page: number;
+  slot: number;
+  col: number;
+  y: number;
+}
+
+interface ColumnBand {
+  top: number;
+  bottom: number;
+  cols: Span[];
+}
+
+function overlapLength(a0: number, a1: number, b0: number, b1: number): number {
+  return Math.min(a1, b1) - Math.max(a0, b0);
+}
+
+// Frames side by side share a band when their vertical ranges overlap by more
+// than half of the shorter one; otherwise the next frame starts a new band.
+function columnBands(frames: Span[]): ColumnBand[] {
+  const bands: ColumnBand[] = [];
+  for (const f of [...frames].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const band = bands.find(
+      (b) => overlapLength(b.top, b.bottom, f.y, f.y + f.h) > 0.5 * Math.min(b.bottom - b.top, f.h)
+    );
+    if (band) {
+      band.cols.push(f);
+      band.top = Math.min(band.top, f.y);
+      band.bottom = Math.max(band.bottom, f.y + f.h);
+    } else {
+      bands.push({ top: f.y, bottom: f.y + f.h, cols: [f] });
+    }
+  }
+  bands.sort((a, b) => a.top - b.top);
+  for (const b of bands) b.cols.sort((x, y) => x.x - y.x);
+  return bands;
+}
+
+function nearestColumn(cols: Span[], cx: number): number {
+  let best = 0;
+  let bestGap = Infinity;
+  cols.forEach((c, i) => {
+    const gap = cx < c.x ? c.x - cx : cx > c.x + c.w ? cx - (c.x + c.w) : 0;
+    if (gap < bestGap) {
+      best = i;
+      bestGap = gap;
+    }
+  });
+  return best;
+}
+
+// Builds the position function once per set of entities (it reads every frame),
+// then call it per span. Every ordering of the document — the outline, the
+// section a loose card falls in — must go through this, or they disagree.
+export function readingOrder(entities: Entity[]): (span: Span) => ReadingPos {
+  const byPage = new Map<number, Span[]>();
+  for (const e of entities) {
+    if (!isBox(e) || !isFrame(e)) continue;
+    const span = e.spans[0];
+    if (!span) continue;
+    const list = byPage.get(span.page);
+    if (list) list.push(span);
+    else byPage.set(span.page, [span]);
+  }
+  const bands = new Map<number, ColumnBand[]>();
+  for (const [page, spans] of byPage) bands.set(page, columnBands(spans));
+
+  return (span) => {
+    const pageBands = bands.get(span.page);
+    if (!pageBands?.length) return { page: span.page, slot: 0, col: 0, y: span.y };
+    const cx = span.x + span.w / 2;
+    const cy = span.y + span.h / 2;
+    const at = pageBands.findIndex((b) => cy >= b.top - EPS && cy <= b.bottom + EPS);
+    if (at >= 0) {
+      return { page: span.page, slot: 2 * at + 1, col: nearestColumn(pageBands[at].cols, cx), y: span.y };
+    }
+    const passed = pageBands.filter((b) => b.bottom <= cy).length;
+    return { page: span.page, slot: 2 * passed, col: 0, y: span.y };
+  };
+}
+
+export function compareReading(a: ReadingPos, b: ReadingPos): number {
+  return a.page - b.page || a.slot - b.slot || a.col - b.col || a.y - b.y;
+}
+
 // ---- Outline ---------------------------------------------------------------
 
 export interface OutlineNode {
   id: string;
-  kind: "box";
+  // "mark" for a highlight promoted to an outline entry; every other row is a box.
+  kind: "box" | "mark";
   label: string;
   level: number;
   text: string;
@@ -755,36 +877,46 @@ export interface OutlineNode {
 
 interface OutlineRaw {
   id: string;
+  kind: "box" | "mark";
   label: string;
   level: number;
   text: string;
   page: number;
   y: number;
+  pos: ReadingPos;
+  area: number;
   tags: string[];
   container: boolean;
   box?: { page: number; y0: number; y1: number; x0: number; x1: number; area: number };
 }
 
 // Builds the outline as a tree of boxes (including anchors, which render as
-// marker rows). Marks are published by the overlay, not the outline.
+// marker rows) plus any highlight promoted to an outline entry. Other marks are
+// published by the overlay, not the outline.
 // Nesting comes from two sources, with geometric containment taking priority:
 //   1. A box whose span sits inside another box's span becomes its child.
 //   2. Markdown heading levels ('#') nest the way they do in a document.
 export function buildOutlineTree(entities: Entity[]): OutlineNode[] {
   const items: OutlineRaw[] = [];
+  const posOf = readingOrder(entities);
   for (const e of entities) {
-    if (!isBox(e)) continue;
+    if (!isBox(e) && !isHeading(e)) continue;
     const span = e.spans[0];
     const { level, text } = parseLabel(e.label);
     items.push({
       id: e.id,
+      kind: e.kind,
       label: e.label,
       level,
       text,
       page: span?.page ?? 0,
       y: span?.y ?? 0,
+      pos: span ? posOf(span) : { page: 0, slot: 0, col: 0, y: 0 },
+      area: span ? span.w * span.h : 0,
       tags: e.tags,
-      container: isContainer(e),
+      // A marker line or a heading highlight stands in the outline but never
+      // holds anything, so it is a child candidate only.
+      container: isBox(e) && isContainer(e),
       box: span
         ? {
             page: span.page,
@@ -797,7 +929,10 @@ export function buildOutlineTree(entities: Entity[]): OutlineNode[] {
         : undefined
     });
   }
-  items.sort((a, b) => a.page - b.page || a.y - b.y);
+  // Reading order, not raw y: on a two-column page the left column comes first.
+  // At the same position the larger box goes first so a container precedes what
+  // it contains (the parent search below only looks at earlier items).
+  items.sort((a, b) => compareReading(a.pos, b.pos) || b.area - a.area);
   const index = new Map<string, number>();
   items.forEach((it, i) => index.set(it.id, i));
 
@@ -808,8 +943,17 @@ export function buildOutlineTree(entities: Entity[]): OutlineNode[] {
     let best: OutlineRaw | null = null;
     for (const cand of items) {
       if (cand === it || !cand.box || !cand.container) continue;
-      if ((index.get(cand.id) ?? 0) >= (index.get(it.id) ?? 0)) continue;
+      // A parent is the larger of the two; identical areas fall back to reading
+      // order. Position alone cannot decide it: a container spanning both
+      // columns reads from one column, so it can sort after a child that sits
+      // in the other.
+      const larger = cand.area > it.area + EPS;
+      const tied = Math.abs(cand.area - it.area) <= EPS;
+      if (!larger && !(tied && (index.get(cand.id) ?? 0) < (index.get(it.id) ?? 0))) continue;
       if (cand.box.page !== it.box.page) continue;
+      // A frame is a crop mask, never a parent of a marker line: markers stay
+      // flat in reading order instead of folding under "Frame 1 / Frame 2".
+      if (!it.container && cand.tags.includes(TAGS.frame)) continue;
       const contains =
         cand.box.y0 <= it.box.y0 + EPS &&
         cand.box.y1 >= it.box.y1 - EPS &&
@@ -823,6 +967,10 @@ export function buildOutlineTree(entities: Entity[]): OutlineNode[] {
 
   const stack: OutlineRaw[] = [];
   for (const it of items) {
+    // A frame is page structure (a crop mask), not content under a heading. With
+    // columns it would also be wrong: the right column's frame follows the left
+    // column's last heading in reading order and would fold under it.
+    if (it.tags.includes(TAGS.frame)) continue;
     if (!parentOf.has(it.id)) {
       if (it.level > 0) {
         while (stack.length && stack[stack.length - 1].level >= it.level) stack.pop();
@@ -842,7 +990,7 @@ export function buildOutlineTree(entities: Entity[]): OutlineNode[] {
   for (const it of items) {
     nodes.set(it.id, {
       id: it.id,
-      kind: "box",
+      kind: it.kind,
       label: it.label,
       level: it.level,
       text: it.text,

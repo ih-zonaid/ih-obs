@@ -292,6 +292,10 @@ export class Outline {
 
   private row(node: OutlineNode): HTMLElement {
     const isMarker = node.tags.includes(TAGS.anchor);
+    // A highlight promoted to an outline entry. It is a title on the page, not
+    // a scope: it holds no cards of its own, so it gets no counts, deck badge or
+    // play button.
+    const isHeadingMark = node.kind === "mark";
     const role = node.tags.find((t): t is BoxTag =>
       t === "frame" || t === "concept" || t === "questions" || t === "question" || t === "other"
     );
@@ -300,8 +304,9 @@ export class Outline {
     row.className = "outline-row";
     row.classList.toggle("active", node.id === this.active);
     row.dataset.id = node.id;
-    row.dataset.kind = "box";
+    row.dataset.kind = node.kind;
     if (isMarker) row.classList.add("marker");
+    if (isHeadingMark) row.classList.add("heading-mark");
     if (role) row.dataset.role = role;
 
     const gutter = document.createElement("div");
@@ -331,6 +336,7 @@ export class Outline {
     const mark = document.createElement("span");
     mark.className = "outline-mark";
     if (isMarker) mark.textContent = "▸";
+    else if (isHeadingMark && node.level === 0) mark.textContent = "▍";
     else if (node.level > 0) mark.textContent = "#".repeat(node.level);
     else mark.textContent = "¶";
     row.appendChild(mark);
@@ -353,7 +359,7 @@ export class Outline {
     });
     row.appendChild(name);
 
-    if (this.showCounts && !isMarker) {
+    if (this.showCounts && !isMarker && !isHeadingMark) {
       const n = this.counts.get(node.id) ?? 0;
       const badge = document.createElement("span");
       badge.className = "outline-count" + (n === 0 ? " none" : "");
@@ -365,7 +371,7 @@ export class Outline {
     // Deck badge: due + new are the actionable numbers, so they are the whole
     // badge and go blue when non-zero. Total is the tooltip's job.
     const deck = this.decks.get(node.id) ?? NO_DECK;
-    if (this.hasDecks && deck.total > 0) {
+    if (this.hasDecks && !isHeadingMark && deck.total > 0) {
       const badge = document.createElement("span");
       const actionable = deck.due + deck.fresh;
       badge.className = "outline-deck" + (actionable ? " due" : "");
@@ -386,11 +392,11 @@ export class Outline {
       note.addEventListener("click", (ev) => {
         ev.stopPropagation();
         const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-        this.handlers.onNote?.(node.id, "box", rect.left, rect.bottom + 4);
+        this.handlers.onNote?.(node.id, node.kind, rect.left, rect.bottom + 4);
       });
       note.addEventListener("pointerenter", (ev) => {
         const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-        this.handlers.onNoteHover?.(node.id, "box", rect.left, rect.bottom + 4);
+        this.handlers.onNoteHover?.(node.id, node.kind, rect.left, rect.bottom + 4);
       });
       note.addEventListener("pointerleave", () => this.handlers.onNoteLeave?.());
       row.appendChild(note);
@@ -401,25 +407,27 @@ export class Outline {
     page.textContent = `p${node.page + 1}`;
     row.appendChild(page);
 
-    // Every row can play its subtree's cards, so every row gets a play button.
-    // Rows with nothing under them still show it (dimmed) rather than shifting
-    // the layout as cards are added; the tooltip says so.
-    const scope = this.scopeFor(role, isMarker);
-    const counts = this.decks.get(node.id) ?? NO_DECK;
-    const play = document.createElement("span");
-    play.className = "outline-play";
-    if (counts.due + counts.fresh > 0) play.classList.add("due");
-    play.appendChild(icon("play", 11));
-    play.title = playVerb(role ?? "other", counts, isMarker);
-    play.setAttribute("role", "button");
-    play.setAttribute("aria-label", play.title);
-    play.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      this.handlers.onPlay(node.id, scope);
-    });
-    row.appendChild(play);
+    // Every scope row can play its subtree's cards, so every one gets a play
+    // button. Rows with nothing under them still show it (dimmed) rather than
+    // shifting the layout as cards are added; the tooltip says so.
+    if (!isHeadingMark) {
+      const scope = this.scopeFor(role, isMarker);
+      const counts = this.decks.get(node.id) ?? NO_DECK;
+      const play = document.createElement("span");
+      play.className = "outline-play";
+      if (counts.due + counts.fresh > 0) play.classList.add("due");
+      play.appendChild(icon("play", 11));
+      play.title = playVerb(role ?? "other", counts, isMarker);
+      play.setAttribute("role", "button");
+      play.setAttribute("aria-label", play.title);
+      play.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.handlers.onPlay(node.id, scope);
+      });
+      row.appendChild(play);
+    }
 
-    row.addEventListener("click", () => this.handlers.onSelect(node.id, "box"));
+    row.addEventListener("click", () => this.handlers.onSelect(node.id, node.kind));
     row.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -442,7 +450,7 @@ export class Outline {
   private playActive(): void {
     if (!this.active) return;
     const node = this.find(this.active);
-    if (!node) return;
+    if (!node || node.kind === "mark") return;
     const role = node.tags.find((t): t is BoxTag =>
       t === "frame" || t === "concept" || t === "questions" || t === "question" || t === "other"
     );

@@ -171,11 +171,16 @@ export class SegmentLayer {
     if (!span) return;
     const layer = this.layers.get(span.page);
     if (!layer) return;
-    const { h } = this.size(span.page);
+    const { w, h } = this.size(span.page);
     const line = document.createElement("div");
     line.className = "seg-marker" + (box.id === active ? " active" : "");
     line.dataset.marker = box.id;
     line.style.top = `${span.y * h}px`;
+    // A column marker spans its frame only; a legacy one is the whole page
+    // (x 0, w 1), which this reproduces exactly.
+    line.style.left = `${span.x * w}px`;
+    line.style.width = `${span.w * w}px`;
+    line.style.right = "auto";
     const tag = document.createElement("span");
     tag.className = "seg-marker-tag";
     tag.textContent = box.label.trim() || "anchor";

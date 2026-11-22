@@ -41,6 +41,9 @@ import {
   applyQuad,
   assignOwners,
   buildOutlineTree,
+  compareReading,
+  readingOrder,
+  type ReadingPos,
   cardCrop,
   DEFAULT_OCCLUSION_COLOR,
   DEFAULT_RULES,
@@ -59,6 +62,7 @@ import {
   isCard,
   isContainer,
   isFrame,
+  isHeading,
   isGrouped,
   isImage,
   isInk,
@@ -76,6 +80,7 @@ import {
   roleOf,
   setQuadCorner,
   smallestContainingSpan,
+  TAGS,
   translateQuad,
   uniqueGroupCards,
   type Box,
@@ -562,7 +567,9 @@ export class App {
     this.outline = new Outline(this.shell.outline, {
       onSelect: (id, kind) => this.selectEntry(id, kind),
       onLabel: (id, label) => void this.setLabel(id, label),
-      onContext: (id, x, y) => this.openEntryMenu(id, "box", x, y),
+      // A heading highlight is a mark, so its row opens the mark menu.
+      onContext: (id, x, y) =>
+        this.markById(id) ? this.openMarkMenu(id, x, y) : this.openEntryMenu(id, "box", x, y),
       onTool: (tool) => this.setDrawTool(tool),
       onAutoSegment: () => void this.runSegmentation(),
       onSplitApply: () => void this.applySplit(),
@@ -1640,7 +1647,10 @@ export class App {
     this.notes = model.notes;
     this.knownDrawings = this.liveDrawingIds();
     const overlay = new Overlay(view.surfaces, marks, {
-      onChange: () => void this.persist(),
+      onChange: () => {
+        void this.persist();
+        this.syncOutlineHeadings();
+      },
       onContext: (id, x, y) => this.openMarkMenu(id, x, y),
       onCardOpen: (id, rect) => this.openInlineRating(id, rect),
       onPendingContext: (x, y) => this.openPendingLineMenu(x, y),
@@ -1690,7 +1700,7 @@ export class App {
     this.segLayer.setVisible(this.boxes().length > 0);
     this.segDrawer = new SegmentDrawer(view.surfaces, {
       onBox: (span) => void this.addBoxFromDraw(span),
-      onAnchor: (page, y) => void this.addAnchor(page, y)
+      onAnchor: (page, x, y) => void this.addAnchor(page, x, y)
     });
     this.transform = new Transform(view.surfaces, {
       getTarget: () => this.transformTarget(),
@@ -1866,8 +1876,31 @@ export class App {
     this.updateRailVisibility();
     // Counts must be set before render so the badges are drawn in one pass.
     this.outline.setInspect(this.inspect, this.inspect ? this.inspectCounts() : new Map());
-    this.outline.render(this.entities);
+    // The overlay owns the live marks, so heading highlights come from there,
+    // not from this.entities (which only catches up on persist).
+    const entities = this.allEntities();
+    this.headingSig = this.headingSignature(entities);
+    this.outline.render(entities);
     this.outline.setActive(this.activeId);
+  }
+
+  // What the outline shows of the marks: which are headings, their titles and
+  // where they sit. Mark edits (drag, recolor, remove) fire often and almost
+  // never touch this, so the outline is rebuilt only when it changes.
+  private headingSig = "";
+
+  private headingSignature(entities: Entity[]): string {
+    return entities
+      .filter(isHeading)
+      .map((m) => {
+        const s = m.spans[0];
+        return `${m.id}|${m.label}|${s?.page}|${s?.x}|${s?.y}|${s?.w}|${s?.h}`;
+      })
+      .join(";");
+  }
+
+  private syncOutlineHeadings(): void {
+    if (this.headingSignature(this.allEntities()) !== this.headingSig) this.refreshOutline();
   }
 
   // Per-box count of marks the player would resolve to it, so inspect mode
@@ -2009,7 +2042,8 @@ export class App {
     // Update classes in place; a full re-render here would destroy the row that
     // the user just clicked and swallow the double-click.
     this.outline.setActive(id);
-    this.segLayer?.scrollTo(id);
+    if (kind === "mark") this.overlay?.scrollToMark(id);
+    else this.segLayer?.scrollTo(id);
     this.transform?.repaint();
     if (this.drawTool === "split") {
       const container = this.selectedContainer();
@@ -2067,6 +2101,28 @@ export class App {
     });
 
     openContextMenu({ title: this.entryTitle(kind, entry), items }, clientX, clientY);
+  }
+
+  // Makes a highlight an outline entry. A highlight made from selected text is
+  // named by that text at creation; any other has no text to borrow, so the
+  // title is typed straight into its new outline row.
+  private promoteHighlight(id: string): void {
+    const mark = this.markById(id);
+    if (!mark || !this.overlay) return;
+    this.selectEntry(id, "mark");
+    this.overlay.setHeading(id, mark.label);
+    if (!mark.label.trim()) this.editHeadingTitle(id);
+  }
+
+  private editHeadingTitle(id: string): void {
+    this.selectEntry(id, "mark");
+    if (!this.railOpen || this.railTab !== "outline") {
+      this.railOpen = true;
+      this.railTab = "outline";
+      this.updateRailVisibility();
+    }
+    this.refreshOutline();
+    this.outline.beginEditActive();
   }
 
   private openMarkMenu(id: string, clientX: number, clientY: number): void {
@@ -2242,6 +2298,28 @@ export class App {
           this.refreshOutline();
         }
       });
+    }
+    // Any highlight can stand in the outline. Occlusions are excluded: the title
+    // would spell out the answer the mark exists to hide.
+    if (!ink && !text && !image && markKind(mark) === "highlight") {
+      items.push("separator");
+      if (isHeading(mark)) {
+        items.push({
+          label: "Rename outline entry",
+          hint: "# for level",
+          onSelect: () => this.editHeadingTitle(id)
+        });
+        items.push({
+          label: "Remove from outline",
+          onSelect: () => this.overlay?.setHeading(id, null)
+        });
+      } else {
+        items.push({
+          label: "Add to outline",
+          hint: "reading order",
+          onSelect: () => this.promoteHighlight(id)
+        });
+      }
     }
     // Ink, text and images are not answer surfaces, so they cannot become cards.
     if (!ink && !text && !image)
@@ -2706,27 +2784,38 @@ export class App {
     const tree = buildOutlineTree(this.allEntities());
     if (!tree.length) return out;
 
-    type Pos = { page: number; y: number };
-    const posOf = (mark: Mark): Pos => {
+    // Positions are reading order (page, column, y), the same order the outline
+    // is built in. Comparing raw page/y here would put a section's boundary in
+    // a different place than the outline's, on any two-column page.
+    const entities = this.allEntities();
+    const readAt = readingOrder(entities);
+    const posOf = (mark: Mark): ReadingPos => {
       const span = mark.spans[0];
-      return { page: span?.page ?? 0, y: span?.y ?? 0 };
+      return span ? readAt(span) : { page: 0, slot: 0, col: 0, y: 0 };
     };
-    const startOf = (node: OutlineNode): Pos | null => {
-      const span = this.boxById(node.id)?.spans[0];
-      return span ? { page: span.page, y: span.y } : null;
+    const spanById = new Map<string, Span | undefined>();
+    for (const e of entities) spanById.set(e.id, e.spans[0]);
+    const startOf = (node: OutlineNode): ReadingPos | null => {
+      const span = spanById.get(node.id);
+      return span ? readAt(span) : null;
     };
-    // [start, stop), compared page first then y. The first root reaches back to
-    // the document start and the last runs to the end, so nothing above or below
+    const FIRST: ReadingPos = { page: -1, slot: -1, col: -1, y: -1 };
+    // [start, stop) in reading order. The first root reaches back to the
+    // document start and the last runs to the end, so nothing above or below
     // the outlined boxes is orphaned.
-    const deepest = (nodes: OutlineNode[], stop: Pos | null, p: Pos): OutlineNode | null => {
+    const deepest = (
+      nodes: OutlineNode[],
+      stop: ReadingPos | null,
+      p: ReadingPos
+    ): OutlineNode | null => {
       for (let i = 0; i < nodes.length; i++) {
         const raw = startOf(nodes[i]);
         if (!raw) continue;
-        const start = stop === null && i === 0 ? { page: 0, y: 0 } : raw;
+        const start = stop === null && i === 0 ? FIRST : raw;
         const next = i + 1 < nodes.length ? startOf(nodes[i + 1]) : null;
         const end = next ?? stop;
-        const after = p.page > start.page || (p.page === start.page && p.y >= start.y);
-        const before = !end || p.page < end.page || (p.page === end.page && p.y < end.y);
+        const after = compareReading(p, start) >= 0;
+        const before = !end || compareReading(p, end) < 0;
         if (!after || !before) continue;
         return deepest(nodes[i].children, end, p) ?? nodes[i];
       }
@@ -2870,15 +2959,23 @@ export class App {
     captured: CapturedSelection,
     kind: MarkKind,
     withNote: boolean,
-    anchor?: { x: number; y: number }
+    anchor?: { x: number; y: number },
+    asHeading = false
   ): void {
     const overlay = this.overlay;
     if (!overlay || !this.view) return;
     const marks = this.buildSelectionMarks(captured, kind);
+    // A selection spans one mark per line; only the first stands in the outline,
+    // titled by the whole quote, so a wrapped heading is one row, not one per line.
+    if (asHeading && marks[0]) {
+      marks[0].tags = [...marks[0].tags, TAGS.heading];
+      marks[0].label = captured.quote;
+    }
     for (const m of marks) this.entities.push(m);
     overlay.setMarks(this.marks());
     document.getSelection()?.removeAllRanges();
     void this.persist();
+    if (asHeading) this.refreshOutline();
 
     if (withNote && marks[0]) {
       this.openNoteForMark(marks[0], captured.quote, anchor ?? this.hullAnchor(captured));
@@ -2917,6 +3014,11 @@ export class App {
   private selectionMenu(captured: CapturedSelection, x: number, y: number): void {
     const items: ContextMenuEntry[] = [
       { label: "Highlight selection", onSelect: () => this.markFromSelection(captured, "highlight", false) },
+      {
+        label: "Highlight as outline entry",
+        hint: "title = the text",
+        onSelect: () => this.markFromSelection(captured, "highlight", false, undefined, true)
+      },
       {
         label: "Highlight + note…",
         hint: "markdown",
@@ -3755,9 +3857,19 @@ export class App {
     await this.persistEntities();
   }
 
-  private async addAnchor(page: number, y: number): Promise<void> {
+  private async addAnchor(page: number, x: number, y: number): Promise<void> {
     const n = this.boxes().filter(isAnchor).filter((b) => anchorPage(b) === page).length + 1;
-    const box = anchorOf(page, y, `Anchor ${n}`);
+    // Inside a frame (one column of the page), the marker spans that column
+    // only, so reading order knows which column it belongs to. The smallest
+    // frame wins when frames overlap; outside every frame it stays full width.
+    const column = frames(this.boxes())
+      .map((f) => f.spans[0])
+      .filter(
+        (s): s is Span =>
+          !!s && s.page === page && x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h
+      )
+      .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+    const box = anchorOf(page, y, `Anchor ${n}`, column ? { x: column.x, w: column.w } : undefined);
     this.entities.push(box);
     this.segLayer?.setData(this.entities);
     this.segLayer?.setVisible(true);
@@ -3767,6 +3879,12 @@ export class App {
   }
 
   private async setLabel(id: string, label: string): Promise<void> {
+    // A heading highlight's title lives on the mark, which the overlay owns.
+    if (this.overlay?.getMarks().some((m) => m.id === id)) {
+      this.overlay.setLabel(id, label);
+      this.refreshOutline();
+      return;
+    }
     const entity = this.entities.find((e) => e.id === id);
     if (!entity) return;
     entity.label = label;

@@ -10,7 +10,7 @@ export interface SplitCut {
 
 export interface SegmentDrawerOptions {
   onBox(span: Span): void;
-  onAnchor(page: number, y: number): void;
+  onAnchor(page: number, x: number, y: number): void;
 }
 
 interface Drawing {
@@ -169,8 +169,8 @@ export class SegmentDrawer {
     e.preventDefault();
 
     if (this.tool === "marker") {
-      const { h } = this.surfaceSize(surface);
-      this.options.onAnchor(surface, y / h);
+      const { w, h } = this.surfaceSize(surface);
+      this.options.onAnchor(surface, x / w, y / h);
       return;
     }
 

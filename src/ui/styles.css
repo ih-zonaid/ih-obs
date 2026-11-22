@@ -867,6 +867,10 @@ body.resizing { cursor: col-resize; user-select: none; }
   mix-blend-mode: multiply;
 }
 .ihobs-region.highlight.revealed { opacity: 0.9; }
+/* A highlight that stands in the outline: the same purple as the marker lines,
+   so it reads as part of the same structure. A border, not a shadow, because
+   reveal owns box-shadow and background. */
+.ihobs-region.highlight.heading { border-bottom: 2px solid #bb9af7; }
 
 .home {
   max-width: 720px;
@@ -1314,6 +1318,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .outline-row:hover { background: var(--bg-3); color: var(--fg); }
 .outline-row.marker { border-left-color: #bb9af7; }
 .outline-row.marker .outline-mark { color: #bb9af7; }
+.outline-row.heading-mark { border-left-color: #bb9af7; }
+.outline-row.heading-mark .outline-mark { color: #bb9af7; }
 .outline-row[data-role="concept"] .outline-name { color: #9ece6a; }
 .outline-row[data-role="questions"] .outline-name { color: #ff9e64; font-weight: 600; }
 .outline-row[data-role="question"] .outline-name { color: var(--fg); }
