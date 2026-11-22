@@ -10,11 +10,16 @@
 **active recall on top of documents** — primarily scanned PDFs, but also images,
 markdown, and JSON.
 
-- Pure client-side web app. No server, no backend, no network calls.
+- Client-side web app. Documents and annotations never leave the device. The
+  only network use is optional sign-in + sync of study progress (`src/sync/`,
+  server in `server/`), and only in a build with `VITE_SYNC_URL` set; without
+  it there are no network calls at all.
 - Filesystem access via the browser **File System Access API**
   (`showDirectoryPicker`). A "vault" is a directory on disk.
-- Annotations are stored **beside the vault files** in a hidden `.ihobs/`
-  folder, one JSON sidecar per document. Nothing is uploaded anywhere.
+- Annotations are stored **beside the vault files** in an `ihobs/` folder
+  (formerly the hidden `.ihobs/`, which sync tools often skip; `migrateDataDir`
+  copies it over once per vault), one JSON sidecar per document. Documents and
+  annotations are never uploaded.
 - The PDF is only the bottom layer. The value of the app is what gets pinned
   on top of it: boxes, marks, notes, and play mode.
 
@@ -30,7 +35,7 @@ Document page (Surface)
  ├─ Box            (a selected region: container, frame, or anchor line)
  ├─ Mark           (occlusion | highlight)     ← the cloze "answer"
  └─ Note           (markdown)                  ← attaches to ANY entity, or the page
-        linked by `owner` + geometric containment; stored in one .ihobs sidecar
+        linked by `owner` + geometric containment; stored in one ihobs sidecar
 
 A Note may instead be pinned to a bare point on a page (no entity under it),
 in which case it carries that point itself and is anchored to its own id.
@@ -59,7 +64,10 @@ Two generic primitives; all feature meaning lives in `tags`:
   - **An anchor is a `Box` tagged `"anchor"`** with a thin full-width span
     (`ANCHOR_THICKNESS`). It is found by tag, never by height.
 - **`Mark`** — `{ kind:"mark", id, tags[], label, spans[], owner, groupId?,
-  revealed?, color?, card? }`. The cloze overlay.
+  color?, card? }`. The cloze overlay. Whether a mark is uncovered on screen is
+  view state held by the overlay (`revealedIds`), never stored: the sidecar is
+  authored content and reading must not rewrite it. Old files' `revealed` is
+  dropped on load.
   - `tags`: `"occlusion"` (solid color cover = the hidden answer) or
     `"highlight"` (yellow wash).
   - `owner`: either `PAGE_OWNER` (`"page"`, a free floating mark) or a box id.
@@ -108,7 +116,7 @@ A mark **is** a flashcard iff `mark.card` is set. No automatic promotion.
   selected frame's span (testing the derived crop would fail for the default
   full-width band; see `openPlayer` in `app.ts`).
 
-### 3b. Scheduling (`src/srs/`, `src/store/review.ts`)
+### 3b. Scheduling (`src/srs/`, `src/learner/`)
 
 Cards are scheduled with **FSRS** (the `ts-fsrs` engine, adapter at
 `src/srs/fsrs.ts`, defaults matching the Obsidian spaced-repetition plugin:
@@ -116,15 +124,40 @@ retention 0.9, short-term steps on, the same four grades). Everything is
 dependency-free pure logic except `fsrs.ts`, and `now` is always passed in, never
 read inside the algorithm.
 
-- **Card identity is the mark id.** There is no content hashing, no anchor
-  reconciliation and no orphan handling: delete a mark and its schedule row
-  simply goes. A `ReviewRow` is `{ due, algo, d, reps, lapses, last }`; `d` is
+- **Two layers.** The annotation sidecar is *authored*: what the cards are,
+  written by whoever annotates the document. The *learner* layer is one
+  person's progress on those cards (`src/learner/`): IndexedDB for fast reads,
+  plus a vault copy under `ihobs/progress/` (see below), kept apart from the
+  authored files so an authored folder can be shared without anyone's progress.
+- **Vault copy of progress** (`learner/mirror.ts`): the latest event per card,
+  per deck per profile, at `ihobs/progress/<profile>/<deckId>.json` (single
+  file: `<name>.progress.json`, or `<name>.progress.<profile>.json` signed
+  in). Opening a document merges file and IndexedDB both ways, so clearing
+  browser data or switching browsers loses nothing; changes are written back
+  about a second later (and on page hide). Personal: don't share this folder.
+- **Card identity is `deckId + mark id`.** `Sidecar.deckId` is the authored
+  deck's stable id; a sidecar without one gets `src-<sha256 prefix>` derived
+  from the document bytes (`learner/identity.ts`), written with the next
+  authored save. Never the vault path, which differs per machine.
+  `Sidecar.source` records the file hash the deck was authored against.
+- **Progress is an event log** (`learner/events.ts`): `review` / `import` /
+  `forget` events, each carrying the resulting `ReviewRow`. A card's row is its
+  latest event by `at` (ties on id); `forget` clears it. Merging two devices'
+  logs is a union. Deleting or un-carding a mark appends `forget`; marks an
+  authored revision removed just stop counting (`App.reviewRows` filters to
+  live marks). A `ReviewRow` is `{ due, algo, d, reps, lapses, last }`; `d` is
   opaque to every layer but the algorithm that wrote it.
-- **The review store** (`src/store/review.ts`) keeps one file per document at
-  `.ihobs/review/<doc with / → __>.json`, separate from the annotation sidecar.
-  This is deliberate: annotations are rewritten wholesale on every mark drag, so
-  study state living there would be rewritten by geometry edits. One writer each.
-  Which marks are cards stays owned by the annotation sidecar.
+- **Profiles**: one IndexedDB database per profile (`ihobs-learner-anon`
+  signed out, `ihobs-learner-u-<userId>` signed in). Signing in offers to move
+  signed-out progress into the account. Tabs on one profile stay in step via a
+  `BroadcastChannel`.
+- **Legacy review files** (`ihobs/review/*.json`, `*.review.json`) are read
+  once per deck per profile and imported with deterministic event ids
+  (`src/store/review.ts` is now only that reader). They are left on disk.
+- **Sync** (`src/sync/`): local first. `SyncEngine` pushes the outbox and pulls
+  after a cursor: shortly after a grade, on focus/online, every 3 min, and on
+  page hide (keepalive). One tab syncs at a time (Web Locks). Server: a
+  Cloudflare Worker + D1 in `server/` (email/password, bearer token).
 - **The algorithm seam** (`src/srs/registry.ts`): algorithms live in an id →
   algorithm table; each card pins `algo` at its first review, so a card never
   switches algorithms when the default changes. SM-2 is the intended second
@@ -368,7 +401,8 @@ that orders the document (the outline, the section a loose card falls in,
   labelled "all tools" bottom sheet. The app tracks the breakpoint with
   `matchMedia` and restores the stored desktop layout when leaving mobile.
 - Only supported files are listed: `.md/.markdown/.mdx`, images, `.pdf`, `.json`.
-  `.ihobs` is shown; other dotfiles, `.git`, `node_modules` are ignored.
+  All dotfiles (including a leftover `.ihobs/`), `.git`, `node_modules` are
+  ignored; the `ihobs/` data folder lists like any folder.
 
 ## 6. File map
 
@@ -381,8 +415,13 @@ src/overlay/      overlay.ts (marks: draw, paint, reveal, owner menus;
 src/segment/      detect.ts (layout-based detection), layout.ts (bitmap/band/otsu)
 src/selection/    textSelection.ts (DOM selection → normalized hulls)
 src/store/        schema.ts (types, outline tree, ownership, migration),
-                  sidecar.ts (read/write .ihobs JSON), review.ts (per-document
-                  SRS state, .ihobs/review/*.json), prefs.ts, kv.ts
+                  sidecar.ts (read/write ihobs/ JSON), review.ts (legacy
+                  review-file reader, import only), prefs.ts, kv.ts
+src/learner/      events.ts (event log, fold), db.ts (IndexedDB per profile),
+                  store.ts (LearnerStore), identity.ts (deck id, file hash),
+                  profile.ts (anon profile, device id)
+src/sync/         api.ts (server client, VITE_SYNC_URL), engine.ts (push/pull),
+                  account.ts (session, profile switch, merge)
 src/srs/          algorithm.ts (contract), registry.ts (id → algorithm seam),
                   fsrs.ts (ts-fsrs adapter), review.ts (applyReview, previews),
                   queue.ts (buildQueue, deck counts), workload.ts, format.ts,
@@ -399,7 +438,7 @@ build/            pwa.ts (web app manifest, generated icons, service worker)
 
 ## 7. Persistence & storage
 
-- **Annotations**: `.ihobs/<path with / → __>.json` inside the vault
+- **Annotations**: `ihobs/<path with / → __>.json` inside the vault
   (`src/store/sidecar.ts`). One file per document. `SidecarStore` caches in
   memory and writes the whole model atomically per save.
   - `saveEntities`, `saveNotes`, `saveRule` each merge into the existing
@@ -408,12 +447,24 @@ build/            pwa.ts (web app manifest, generated icons, service worker)
   - **Single-file mode** (`SidecarStore({ beside: true })`): the store's root is
     the document's own directory, so the sidecar is `<name>.json` beside the
     file (e.g. `book.pdf` → `book.pdf.json`). Same filename transform; only the
-    directory differs (no `.ihobs/`).
-- **Review state**: `.ihobs/review/<path with / → __>.json` — one file per
-  document, keyed by mark id, written only by `ReviewStore` (§3b). A document
-  whose last row is dropped removes its file. In single-file mode
-  (`ReviewStore({ beside: true })`) it is `<name>.review.json` beside the file,
-  kept distinct from the `<name>.json` annotation sidecar.
+    directory differs (no `ihobs/`).
+- **Study progress**: IndexedDB `ihobs-learner-<profile>` (stores `events`,
+  `outbox`, `meta`), mirrored to `ihobs/progress/<profile>/<deckId>.json` in
+  the vault, see §3b. Old `ihobs/review/*.json` files are imported once and no
+  longer written.
+- **Sync session**: kv key `ihobs.sync.session`; device id `ihobs.learner.device`.
+- **Moved / renamed documents**: sidecars are named after the document path,
+  so a move outside the app misses the name lookup. On a miss,
+  `SidecarStore.relink` finds the sidecar whose `source.sha256` matches the
+  opened file (via a `sha → sidecar` index in kv `ihobs.sidecar-index:<vault>`,
+  re-reading only files whose size/mtime changed) and re-files it under the
+  new name: the old sidecar is removed if its document is gone (move), kept if
+  it still exists (copy). Single-file progress copies follow
+  (`moveBesideMirrors`). Progress needs nothing: it is keyed by deck id. To be
+  findable, a sidecar with annotations gets `source`/`deckId` written on first
+  open (`resolveIdentity().filled`). File hashes are cached in kv
+  `ihobs.hash:<vault>|<path>` by size + mtime. Not handled: a file both moved
+  and edited (its hash changed).
 - **Prefs / theme / scroll / recents**: `localStorage` (or
   `chrome.storage.local` if present) via `src/store/kv.ts`.
   Per-vault pref keys: `ihobs:prefs:<vaultId>`.
