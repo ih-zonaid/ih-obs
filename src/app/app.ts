@@ -1845,8 +1845,8 @@ export class App {
     if (this.activeKind !== "mark" || !this.activeId) return;
     const mark = this.markById(this.activeId);
     if (!mark) return;
-    // reveal() fires onChange, which persists.
-    this.overlay?.reveal(mark.id, !mark.revealed);
+    // View state only: reveal() does not persist.
+    this.overlay?.reveal(mark.id, !this.overlay.isRevealed(mark.id));
   }
 
   // Explicit selection wins; otherwise the smallest containing box owns the
@@ -2170,12 +2170,10 @@ export class App {
         });
       }
     } else {
+      const shown = this.overlay?.isRevealed(id) ?? false;
       items.push({
-        label: mark.revealed ? "Hide" : "Reveal",
-        onSelect: () => {
-          this.overlay?.reveal(id, !mark.revealed);
-          void this.persist();
-        }
+        label: shown ? "Hide" : "Reveal",
+        onSelect: () => this.overlay?.reveal(id, !shown)
       });
     }
     items.push(...this.noteMenuItems("mark", id, clientX, clientY));
@@ -2949,7 +2947,6 @@ export class App {
       spans: [{ page: h.surface, x: h.x, y: h.y, w: h.w, h: h.h }],
       color,
       owner: this.resolveOwner({ page: h.surface, x: h.x, y: h.y, w: h.w, h: h.h }),
-      revealed: false
     }));
   }
 
@@ -3282,7 +3279,6 @@ export class App {
       spans: [span],
       image: ref,
       owner: PAGE_OWNER,
-      revealed: false
     };
     this.entities.push(mark);
     overlay.setMarks(this.marks());

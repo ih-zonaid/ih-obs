@@ -168,7 +168,10 @@ export interface Mark extends EntityBase {
   kind: "mark";
   owner: string;
   groupId?: string;
-  revealed?: boolean;
+  // No `revealed` here: whether an occlusion is uncovered is view state, held
+  // in memory by the overlay. This file is authored content, and a reader
+  // peeking at an answer must never rewrite it. Old files that still carry the
+  // field have it dropped on load.
   color?: string;
   // Present (tagged "ink") when the mark is a freehand stroke. `spans[0]` is
   // kept as the stroke's bounding box, so ownership/containment still work.
@@ -1135,7 +1138,6 @@ function migrateRegions(raw: unknown): Mark[] {
       spans: [{ page: r.surface, x: r.x, y: r.y, w: r.w, h: r.h }],
       color: r.color ?? DEFAULT_OCCLUSION_COLOR,
       owner: typeof r.owner === "string" && r.owner ? r.owner : PAGE_OWNER,
-      revealed: r.revealed,
       groupId: typeof r.groupId === "string" ? r.groupId : undefined
     });
   }
@@ -1243,7 +1245,6 @@ function migrateEntities(raw: unknown): Entity[] {
         spans: e.spans,
         owner: typeof e.owner === "string" && e.owner ? e.owner : PAGE_OWNER,
         groupId: typeof e.groupId === "string" ? e.groupId : undefined,
-        revealed: !!e.revealed,
         color: typeof e.color === "string" ? e.color : undefined,
         path: Array.isArray(e.path) ? e.path : undefined,
         text: typeof e.text === "string" ? e.text : undefined,

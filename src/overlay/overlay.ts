@@ -102,6 +102,10 @@ export class Overlay {
   private readonly options: OverlayOptions;
   private readonly layers = new Map<number, HTMLElement>();
   private marks: Mark[];
+  // Marks uncovered on screen, by id. View state only: never on the Mark and
+  // never persisted, so reading a document cannot rewrite its authored file.
+  // An overlay lives for one open document, so each open starts all covered.
+  private readonly revealedIds = new Set<string>();
   private mode: OverlayMode = "none";
   private inspect = false;
   // Line tool: instead of dragging a rectangle corner-to-corner, a preview
@@ -416,7 +420,6 @@ export class Overlay {
       spans: [span],
       color: kind === "highlight" ? this.lineHighlightColor : this.lineOcclusionColor,
       owner: this.options.ownerFor(span) || PAGE_OWNER,
-      revealed: false
     };
     this.applyChain(mark, chain);
     this.marks.push(mark);
@@ -478,7 +481,6 @@ export class Overlay {
       weight: this.inkWeight,
       path: points,
       owner: this.options.ownerFor(span) || PAGE_OWNER,
-      revealed: false
     };
     this.marks.push(mark);
     this.paint();
@@ -500,7 +502,6 @@ export class Overlay {
       color: this.textColor,
       weight: this.textWeight,
       owner: this.options.ownerFor(span) || PAGE_OWNER,
-      revealed: false
     };
     this.marks.push(mark);
     this.paint();
@@ -787,7 +788,6 @@ export class Overlay {
       spans: [span],
       color: this.mode === "highlight" ? this.lineHighlightColor : this.lineOcclusionColor,
       owner: this.options.ownerFor(span) || PAGE_OWNER,
-      revealed: false
     };
     this.marks.push(mark);
     this.paint();
@@ -811,25 +811,32 @@ export class Overlay {
 
   // A mark with a groupId (line-tool swipes chained with Shift) reveals and
   // hides together with the rest of its group, as one logical answer.
+  // Reveal never calls onChange: it is not an edit, so nothing is persisted.
   reveal(id: string, revealed = true): void {
     const r = this.marks.find((x) => x.id === id);
     if (!r) return;
     const targets = r.groupId ? this.marks.filter((x) => x.groupId === r.groupId) : [r];
-    for (const t of targets) t.revealed = revealed;
+    for (const t of targets) {
+      if (revealed) this.revealedIds.add(t.id);
+      else this.revealedIds.delete(t.id);
+    }
     this.paint();
-    this.options.onChange(this.marks);
   }
 
   revealAll(revealed: boolean): void {
-    for (const r of this.marks) r.revealed = revealed;
+    this.revealedIds.clear();
+    if (revealed) for (const r of this.marks) this.revealedIds.add(r.id);
     this.paint();
-    this.options.onChange(this.marks);
+  }
+
+  isRevealed(id: string): boolean {
+    return this.revealedIds.has(id);
   }
 
   // The toolbar's page-scoped toggle: if any mark is hidden, show them all;
   // otherwise hide them all back.
   toggleReveal(): void {
-    const anyHidden = this.marks.some((r) => !r.revealed);
+    const anyHidden = this.marks.some((r) => !this.revealedIds.has(r.id));
     this.revealAll(anyHidden);
   }
 
@@ -1038,7 +1045,7 @@ export class Overlay {
       const attached = r.owner && r.owner !== PAGE_OWNER;
       const grouped = isGrouped(this.marks, r);
       const el = document.createElement("div");
-      el.className = `${inflated}${r.revealed ? " revealed" : ""}${
+      el.className = `${inflated}${this.revealedIds.has(r.id) ? " revealed" : ""}${
         attached ? " attached" : ""
       }${this.inspect ? " inspect" : ""}`;
       el.dataset.owner = r.owner;
@@ -1095,7 +1102,7 @@ export class Overlay {
         if (e.altKey) {
           this.options.onCardOpen?.(r.id, el.getBoundingClientRect());
         } else {
-          this.reveal(r.id, !r.revealed);
+          this.reveal(r.id, !this.revealedIds.has(r.id));
         }
       });
       // A cue lives on the mark body (not a badge), so hovering the mark is what
@@ -1254,7 +1261,7 @@ export class Overlay {
     hit.addEventListener("pointerdown", (e) => e.stopPropagation());
     hit.addEventListener("click", (e) => {
       if (e.altKey) this.remove(r.id);
-      else this.reveal(r.id, !r.revealed);
+      else this.reveal(r.id, !this.revealedIds.has(r.id));
     });
     if (r.cue) {
       hit.addEventListener("pointerenter", (e) =>
