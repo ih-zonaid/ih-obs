@@ -1,7 +1,6 @@
 import type { FsNode } from "./types";
 
 const IGNORED = new Set([".git", ".obsidian", "node_modules", ".DS_Store"]);
-const HIDDEN_ALLOWED = new Set([".ihobs"]);
 const MARKDOWN = new Set([".md", ".markdown", ".mdx"]);
 const IMAGE = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]);
 const PDF = new Set([".pdf"]);
@@ -49,7 +48,8 @@ async function walk(
   const children: FsNode[] = [];
   for await (const [childName, handle] of (dir as DirWithEntries).entries()) {
     if (IGNORED.has(childName)) continue;
-    if (childName.startsWith(".") && !HIDDEN_ALLOWED.has(childName)) continue;
+    // Dot-entries are hidden, including the retired `.ihobs` data folder.
+    if (childName.startsWith(".")) continue;
     const childPath = path ? `${path}/${childName}` : childName;
     if (handle.kind === "directory") {
       if (depth < 8) {

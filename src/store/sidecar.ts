@@ -1,4 +1,5 @@
 import { ensureDirPath, readText, writeText } from "../vault/fs";
+import { DATA_DIR } from "./dataDir";
 import {
   emptySidecar,
   migrate,
@@ -8,7 +9,7 @@ import {
   type Sidecar
 } from "./schema";
 
-const ROOT = ".ihobs";
+const ROOT = DATA_DIR;
 const EXT = ".json";
 
 function sidecarName(docPath: string): string {
@@ -18,7 +19,7 @@ function sidecarName(docPath: string): string {
 export interface SidecarOptions {
   // Single-file mode. `vault` is then the document's own directory rather than
   // a vault root, so the sidecar is written beside the document as
-  // `<name>.json` instead of under `.ihobs/`. The filename transform is the
+  // `<name>.json` instead of under `ihobs/`. The filename transform is the
   // same either way; only the directory differs.
   beside?: boolean;
 }

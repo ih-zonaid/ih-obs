@@ -24,6 +24,7 @@ import { LearnerStore } from "../learner/store";
 import { MirrorWriter, readMirror, type MirrorTarget } from "../learner/mirror";
 import type { ReviewRow } from "../srs/row";
 import { SidecarStore } from "../store/sidecar";
+import { migrateDataDir } from "../store/dataDir";
 import { installWebMcp } from "../webmcp";
 import { DrawingStore } from "../store/drawings";
 import { closeDrawingEditor, isDrawingEditorOpen, openDrawingEditor } from "../ui/drawingEditor";
@@ -1153,8 +1154,11 @@ export class App {
     this.teardown();
     this.clearTabs();
     this.vault = rec;
+    // Data used to live in `.ihobs/`; copy it to `ihobs/` once, before any
+    // store reads from the vault.
+    await migrateDataDir(rec.id, rec.handle);
     // A single-file entry stores sidecars beside its one document; a vault keeps
-    // them in `.ihobs/`.
+    // them in `ihobs/`.
     const beside = !!rec.single;
     this.store = new SidecarStore(rec.handle, { beside });
     this.drawings = new DrawingStore(rec.handle);

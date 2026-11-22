@@ -1,4 +1,5 @@
 import { ensureDirPath, readText, writeText } from "../vault/fs";
+import { DATA_DIR } from "../store/dataDir";
 import { asEvent, type LearnerEvent } from "./events";
 
 // The vault copy of study progress. Browser storage (IndexedDB) can be wiped by
@@ -8,7 +9,7 @@ import { asEvent, type LearnerEvent } from "./events";
 // the file has go into the browser, and the file is rewritten from the result.
 //
 // Where it lives, one file per deck per profile:
-//   vault:        .ihobs/progress/<profile>/<deckId>.json
+//   vault:        ihobs/progress/<profile>/<deckId>.json
 //   single file:  <name>.progress.json            (signed out)
 //                 <name>.progress.<profile>.json  (signed in)
 //
@@ -17,14 +18,14 @@ import { asEvent, type LearnerEvent } from "./events";
 // by the number of cards, and the full history is the server's job.
 //
 // This folder is personal. When sharing an authored vault with someone, share
-// the documents and `.ihobs/*.json`, not `.ihobs/progress/`.
+// the documents and `ihobs/*.json`, not `ihobs/progress/`.
 
 const FORMAT = "ihobs-progress";
 const VERSION = 1;
 
 export interface MirrorTarget {
   vault: FileSystemDirectoryHandle;
-  // Single-file mode: the file sits beside the document instead of in .ihobs/.
+  // Single-file mode: the file sits beside the document instead of in ihobs/.
   beside: boolean;
   docPath: string;
   deck: string;
@@ -41,7 +42,7 @@ function location(t: MirrorTarget): { dirs: string[]; name: string } {
     const suffix = t.profile === "anon" ? "" : `.${safe(t.profile)}`;
     return { dirs: [], name: `${base}.progress${suffix}.json` };
   }
-  return { dirs: [".ihobs", "progress", safe(t.profile)], name: `${safe(t.deck)}.json` };
+  return { dirs: [DATA_DIR, "progress", safe(t.profile)], name: `${safe(t.deck)}.json` };
 }
 
 /** The file's events, or an empty list when there is no file (or it is unreadable). */

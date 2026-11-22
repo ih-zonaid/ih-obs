@@ -1,7 +1,9 @@
 import type { ReviewRow } from "../srs/row";
 import { readText } from "../vault/fs";
+import { DATA_DIR } from "./dataDir";
 
-// Pre-sync review files: `.ihobs/review/<doc>.json`, or `<name>.review.json`
+// Pre-sync review files: `ihobs/review/<doc>.json` (copied there from
+// `.ihobs/` by migrateDataDir), or `<name>.review.json`
 // beside a single file. These held one document's schedule rows keyed by vault
 // path. They are superseded by the learner store (src/learner), which keys
 // progress by deck id and syncs; this module now only reads them, once, to
@@ -18,11 +20,11 @@ export interface StoredReviewDoc {
 	rows: Record<string, ReviewRow>;
 }
 
-const ROOT = ".ihobs";
+const ROOT = DATA_DIR;
 const DIR = "review";
 const EXT = ".json";
 // Single-file mode writes the review document beside the file instead of under
-// `.ihobs/review`. `.review` keeps it distinct from the `<name>.json`
+// `ihobs/review`. `.review` keeps it distinct from the `<name>.json`
 // annotation sidecar, so the pair sits next to the document as
 // `<name>.json` + `<name>.review.json`.
 const BESIDE_EXT = ".review.json";

@@ -218,7 +218,7 @@ export interface Note {
   quote?: string;
   // Page the target lives on, for list ordering.
   page?: number;
-  // Id of an Excalidraw scene stored at `.ihobs/drawings/<id>.excalidraw`. A
+  // Id of an Excalidraw scene stored at `ihobs/drawings/<id>.excalidraw`. A
   // note may be a drawing alone (empty body).
   drawing?: string;
   createdAt: number;

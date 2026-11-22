@@ -1,6 +1,7 @@
 import { ensureDirPath, readText, writeText } from "../vault/fs";
+import { DATA_DIR } from "./dataDir";
 
-const SEGMENTS = [".ihobs", "drawings"];
+const SEGMENTS = [DATA_DIR, "drawings"];
 const EXT = ".excalidraw";
 
 // One Excalidraw scene per file, kept out of the annotation sidecar: the

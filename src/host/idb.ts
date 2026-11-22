@@ -13,7 +13,7 @@ export interface VaultRecord {
   // When set, this entry is a single document opened directly, not a folder:
   // `handle` is the file's own parent directory and the value is the file's
   // name within it. Annotations are then stored beside the file as
-  // `<name>.json` rather than under a `.ihobs/` folder.
+  // `<name>.json` rather than under an `ihobs/` folder.
   single?: string;
 }
 
