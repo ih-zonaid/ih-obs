@@ -1619,6 +1619,12 @@ body.resizing { cursor: col-resize; user-select: none; }
   position: fixed;
   z-index: 100;
   min-width: 168px;
+  /* The menu is clamped to the viewport with min(y, innerHeight - height), so
+     a menu taller than the screen would otherwise park its bottom — and any
+     destructive item sitting there — off-screen. Scroll it instead. */
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   background: var(--bg-2);
   border: 1px solid var(--border);

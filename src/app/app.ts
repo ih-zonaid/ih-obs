@@ -2244,7 +2244,8 @@ export class App {
       });
     }
     // Ink, text and images are not answer surfaces, so they cannot become cards.
-    if (!ink && !text && !image) items.push("separator", ...this.cardMenuItems(mark));
+    if (!ink && !text && !image)
+      items.push("separator", ...this.cardMenuItems(mark, clientX, clientY));
     items.push({
       label: grouped ? "Remove this line only" : "Remove",
       danger: true,
@@ -2272,7 +2273,7 @@ export class App {
   // A mark becomes a flashcard only when the user says so; there is no
   // automatic promotion. The `card` object holds explicit box ids: a context
   // (question side) and a frame (crop clip).
-  private cardMenuItems(mark: Mark): ContextMenuEntry[] {
+  private cardMenuItems(mark: Mark, clientX: number, clientY: number): ContextMenuEntry[] {
     const items: ContextMenuEntry[] = [];
     // A group holds one card, on its lead member. The menu is opened from any
     // member, so it reads and edits the group's card, not just this mark's.
@@ -2306,18 +2307,19 @@ export class App {
       });
     }
 
+    const choices = this.cardFrameChoices(cardHolder);
     items.push({ label: `Card frame: ${frameName}`, disabled: true, onSelect: () => undefined });
-    items.push({
-      label: "Clear frame",
-      disabled: !cardHolder.card.frame,
-      onSelect: () => this.setCardContext(cardHolder.id, undefined, null)
-    });
-    const frameBoxes = frames(this.boxes());
-    for (const f of frameBoxes) {
-      if (f.id === cardHolder.card.frame) continue;
+    if (cardHolder.card.frame) {
       items.push({
-        label: `Frame with "${this.boxText(f)}"`,
-        onSelect: () => this.setCardContext(cardHolder.id, undefined, f.id)
+        label: "Clear frame",
+        onSelect: () => this.setCardContext(cardHolder.id, undefined, null)
+      });
+    }
+    if (choices.length) {
+      items.push({
+        label: "Choose frame…",
+        hint: `${choices.length} on this page`,
+        onSelect: () => this.openCardFrameMenu(cardHolder.id, mark.id, clientX, clientY)
       });
     }
 
@@ -2333,6 +2335,61 @@ export class App {
       onSelect: () => this.setCard(cardHolder.id, null)
     });
     return items;
+  }
+
+  // Frames a card can be clipped by: the ones on the card's own page, the most
+  // likely pick first. `cardCrop` intersects the frame's raw x/y/w/h and
+  // `intersect` ignores the page, so a frame from another page would silently
+  // clip to that frame's coordinates here — a crop of unrelated geometry.
+  // Restricting the list to the card's page keeps every offered choice real.
+  private cardFrameChoices(cardHolder: Mark): Box[] {
+    const pages = new Set(
+      groupMembers(this.marks(), cardHolder).flatMap((m) => m.spans.map((s) => s.page))
+    );
+    return frames(this.boxes())
+      .filter((f) => f.spans.some((s) => pages.has(s.page)))
+      .filter((f) => f.id !== cardHolder.card?.frame)
+      .sort(
+        (a, b) =>
+          Number(!this.frameHoldsCard(a, cardHolder)) -
+            Number(!this.frameHoldsCard(b, cardHolder)) ||
+          (a.spans[0]?.y ?? 0) - (b.spans[0]?.y ?? 0)
+      );
+  }
+
+  // A grouped card is several marks, so a frame counts as holding it when it
+  // holds any member — the same rule `frameCandidateMarks` uses.
+  private frameHoldsCard(frame: Box, cardHolder: Mark): boolean {
+    return groupMembers(this.marks(), cardHolder).some((m) => containsMark(frame, m));
+  }
+
+  // The frame picker, opened in place over the mark menu (no submenu primitive;
+  // `openLineColorMenu` follows the same pattern). Kept separate so a page with
+  // many frames cannot push the rest of the mark menu — Remove in particular —
+  // off the screen.
+  private openCardFrameMenu(
+    cardHolderId: string,
+    reopenId: string,
+    clientX: number,
+    clientY: number
+  ): void {
+    const cardHolder = this.markById(cardHolderId);
+    if (!cardHolder) return;
+    const items: ContextMenuEntry[] = this.cardFrameChoices(cardHolder).map((f) => ({
+      label: this.boxText(f),
+      hint: this.frameHoldsCard(f, cardHolder) ? "contains" : undefined,
+      onSelect: () => {
+        this.setCardContext(cardHolderId, undefined, f.id);
+        this.openMarkMenu(reopenId, clientX, clientY);
+      }
+    }));
+    items.push("separator");
+    items.push({
+      label: "Back",
+      hint: "card menu",
+      onSelect: () => this.openMarkMenu(reopenId, clientX, clientY)
+    });
+    openContextMenu({ title: "Clip this card to frame", items }, clientX, clientY);
   }
 
   // The box currently selected in the outline/page, when it is a real
