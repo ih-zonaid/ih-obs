@@ -30,6 +30,9 @@ jobs:
 
       # Runs tsc --noEmit first, so a type error fails the deploy.
       - run: npm run build
+        env:
+          # The sync server (server/). Remove to build a fully local app.
+          VITE_SYNC_URL: https://ihobs-sync.ihzonaid.workers.dev
 
       - uses: actions/configure-pages@v5
 

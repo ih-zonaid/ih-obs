@@ -33,6 +33,5 @@ Without `VITE_SYNC_URL` the app has no account control and stays fully local.
 
 ## Not yet
 
-- Rate limiting on `/auth/*` (add a Workers rate-limit binding before going public).
 - Password reset / email verification (needs an email provider).
 - Expired-session cleanup (a cron trigger: `DELETE FROM sessions WHERE expires_at < ?`).

@@ -14,6 +14,8 @@ export interface Env {
   DB: D1Database;
   // Comma-separated origins allowed to call the API, or "*".
   ALLOWED_ORIGINS: string;
+  // Per-IP limit on signup and login.
+  AUTH_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
 }
 
 interface User {
@@ -292,6 +294,10 @@ async function pull(req: Request, env: Env, user: User): Promise<Response> {
 async function route(req: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(req.url);
   const m = req.method;
+  if (m === "POST" && (pathname === "/auth/signup" || pathname === "/auth/login")) {
+    const { success } = await env.AUTH_LIMIT.limit({ key: req.headers.get("CF-Connecting-IP") ?? "unknown" });
+    if (!success) throw new HttpError(429, "too many attempts, wait a minute and try again");
+  }
   if (m === "POST" && pathname === "/auth/signup") return signup(req, env);
   if (m === "POST" && pathname === "/auth/login") return login(req, env);
   if (m === "POST" && pathname === "/auth/logout") return logout(req, env);
