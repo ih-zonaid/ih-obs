@@ -42,6 +42,22 @@ export function isLater(a: LearnerEvent, b: LearnerEvent): boolean {
   return a.at !== b.at ? a.at > b.at : a.id > b.id;
 }
 
+// How far ahead of the server's clock an event may be dated. The server
+// refuses events past this, so the client must not date its own past it.
+export const MAX_CLOCK_SKEW_MS = 86_400_000;
+
+/**
+ * The time to stamp on a new event for a card whose latest event is `prev`.
+ * Usually `now`; but a change made after seeing `prev` must beat it, even when
+ * the device that wrote `prev` has a clock running ahead of this one. A `prev`
+ * dated beyond the skew limit is not followed (the server would refuse the
+ * result).
+ */
+export function eventTime(now: number, prev: LearnerEvent | undefined): number {
+  if (prev && prev.at >= now && prev.at < now + MAX_CLOCK_SKEW_MS) return prev.at + 1;
+  return now;
+}
+
 /**
  * Folds events into the latest event per mark. Order of `events` does not
  * matter, which is what makes merging two logs a union.

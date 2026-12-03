@@ -3,7 +3,7 @@ import type { ReviewGrade } from "../srs/grade";
 import { applyReview } from "../srs/review";
 import type { ReviewRow } from "../srs/row";
 import { LearnerDb } from "./db";
-import { isLater, latestByMark, newEventId, type LearnerEvent } from "./events";
+import { eventTime, isLater, latestByMark, newEventId, type LearnerEvent } from "./events";
 
 // The learner store: the app's one entry point to study progress. Reads are
 // synchronous against an in-memory fold of each deck's log (render paths need
@@ -23,6 +23,10 @@ export class LearnerStore {
   // Other tabs on the same profile write to the same database; this tells them
   // which decks to re-read, so a grade or a pull in one tab shows in all.
   private readonly channel: BroadcastChannel | null;
+  // Set by close(). A late caller (a vault write scheduled before an account
+  // switch) must not reopen this profile's database: after "sign out and
+  // remove" that would recreate the one just deleted.
+  private closed = false;
 
   constructor(
     readonly profile: string,
@@ -73,11 +77,12 @@ export class LearnerStore {
   }): Promise<ReviewRow> {
     const { deck, markId, grade, workload, now = Date.now() } = params;
     await this.load(deck);
-    const prev = this.latest.get(deck)?.get(markId)?.row ?? null;
-    const row = applyReview({ row: prev, grade, now, workload });
-    await this.append([
-      { id: newEventId(), deck, mark: markId, kind: "review", grade, at: now, device: this.device, row }
-    ]);
+    const prev = this.latest.get(deck)?.get(markId);
+    // The schedule is computed at the real time; only the event's ordering
+    // stamp is adjusted (see eventTime).
+    const row = applyReview({ row: prev?.row ?? null, grade, now, workload });
+    const at = eventTime(now, prev);
+    await this.append([{ id: newEventId(), deck, mark: markId, kind: "review", grade, at, device: this.device, row }]);
     return row;
   }
 
@@ -88,7 +93,15 @@ export class LearnerStore {
     const now = Date.now();
     const events: LearnerEvent[] = markIds
       .filter((id) => current?.get(id)?.row)
-      .map((mark) => ({ id: newEventId(), deck, mark, kind: "forget", at: now, device: this.device, row: null }));
+      .map((mark) => ({
+        id: newEventId(),
+        deck,
+        mark,
+        kind: "forget",
+        at: eventTime(now, current?.get(mark)),
+        device: this.device,
+        row: null
+      }));
     await this.append(events);
   }
 
@@ -114,6 +127,7 @@ export class LearnerStore {
 
   /** Events from the server. Not queued for upload; folded in and announced. */
   async applyRemote(events: LearnerEvent[]): Promise<void> {
+    if (this.closed) return;
     const added = await this.db.addEvents(events, false);
     this.fold(added);
     this.announce(added);
@@ -131,6 +145,7 @@ export class LearnerStore {
   }
 
   close(): void {
+    this.closed = true;
     this.channel?.close();
     this.db.close();
     this.listeners.clear();
@@ -138,7 +153,7 @@ export class LearnerStore {
   }
 
   private async append(events: LearnerEvent[]): Promise<LearnerEvent[]> {
-    if (!events.length) return [];
+    if (!events.length || this.closed) return [];
     const added = await this.db.addEvents(events, true);
     this.fold(added);
     this.announce(added);

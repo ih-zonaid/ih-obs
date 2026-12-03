@@ -132,9 +132,12 @@ read inside the algorithm.
 - **Vault copy of progress** (`learner/mirror.ts`): the latest event per card,
   per deck per profile, at `ihobs/progress/<profile>/<deckId>.json` (single
   file: `<name>.progress.json`, or `<name>.progress.<profile>.json` signed
-  in). Opening a document merges file and IndexedDB both ways, so clearing
-  browser data or switching browsers loses nothing; changes are written back
-  about a second later (and on page hide). Personal: don't share this folder.
+  in). Opening a document (and refocusing the window) merges file and
+  IndexedDB both ways, so clearing browser data or switching browsers loses
+  nothing; changes are written back about a second later (and on page hide).
+  Every write is read-merge-write, so two browsers or two machines sharing the
+  vault through a synced folder don't overwrite each other's reviews.
+  Personal: don't share this folder.
 - **Card identity is `deckId + mark id`.** `Sidecar.deckId` is the authored
   deck's stable id; a sidecar without one gets `src-<sha256 prefix>` derived
   from the document bytes (`learner/identity.ts`), written with the next
@@ -156,8 +159,18 @@ read inside the algorithm.
   (`src/store/review.ts` is now only that reader). They are left on disk.
 - **Sync** (`src/sync/`): local first. `SyncEngine` pushes the outbox and pulls
   after a cursor: shortly after a grade, on focus/online, every 3 min, and on
-  page hide (keepalive). One tab syncs at a time (Web Locks). Server: a
-  Cloudflare Worker + D1 in `server/` (email/password, bearer token).
+  page hide (keepalive). Tabs take turns (Web Locks). Server: a
+  Cloudflare Worker + D1 in `server/` (email/password, bearer token, sliding
+  90-day sessions).
+  - Ordering is by device clock, made causal: an event on a card is stamped
+    after that card's latest event (`eventTime`), and the server refuses
+    events dated more than a day ahead (`MAX_CLOCK_SKEW_MS`, both sides).
+  - Pull returns the server database's `epoch`. When it changes, the client
+    resets its cursor and queues its whole log again (`requeueAll`), so a
+    recreated database is refilled rather than silently stopping sync.
+  - `EVENT_SCHEMA` in `sync/engine.ts`: bump it when the client learns a new
+    event kind, so events it used to skip are pulled again.
+  - "Sign out and remove progress" asks first when the outbox isn't empty.
 - **The algorithm seam** (`src/srs/registry.ts`): algorithms live in an id →
   algorithm table; each card pins `algo` at its first review, so a card never
   switches algorithms when the default changes. SM-2 is the intended second

@@ -27,6 +27,9 @@ export interface AccountHost {
   useLearner(store: LearnerStore): void;
   // Ask before moving signed-out progress into an account.
   confirmMerge(count: number, email: string): Promise<boolean>;
+  // Removing this account's progress from the device would lose `count`
+  // reviews the server has not received (offline, or it failed). Go ahead?
+  confirmDiscard(count: number): Promise<boolean>;
   // Account or sync status changed; redraw whatever shows it.
   onAccountChange(): void;
 }
@@ -66,23 +69,39 @@ export class AccountController {
     this.activate(target);
   }
 
-  /** Signs out. `forget` also deletes this account's progress from the device. */
-  async signOut(forget: boolean): Promise<void> {
+  /**
+   * Signs out. `forget` also deletes this account's progress from the device,
+   * but never silently drops reviews the server does not have yet: if any are
+   * left after a last push, the owner is asked, and saying no keeps them
+   * signed in. Resolves to whether the sign-out happened.
+   */
+  async signOut(forget: boolean): Promise<boolean> {
     const session = this.session;
-    if (!session) return;
+    if (!session) return true;
+    const profile = userProfile(session.user);
     // Push what is queued while the token still works. Anything left stays in
     // this account's outbox and goes up on the next sign-in, unless `forget`
     // drops it, which is why this is attempted first.
     if (this.engine) {
       await Promise.race([this.engine.syncNow(), new Promise((r) => setTimeout(r, 4000))]);
-      this.engine.stop();
-      this.engine = null;
     }
-    this.session = null;
-    await kvRemove(SESSION_KEY);
-    this.activate();
-    if (this.api) void this.api.logout(session.token).catch(() => {});
-    if (forget) await LearnerDb.destroy(userProfile(session.user));
+    if (forget) {
+      const db = new LearnerDb(profile);
+      const unsent = await db.pendingCount();
+      db.close();
+      if (unsent && !(await this.host.confirmDiscard(unsent))) return false;
+    }
+    // Another sign-out (an expired session) may have run while this waited.
+    if (this.session === session) {
+      this.engine?.stop();
+      this.engine = null;
+      this.session = null;
+      await kvRemove(SESSION_KEY);
+      this.activate();
+      if (this.api) void this.api.logout(session.token).catch(() => {});
+    }
+    if (forget) await LearnerDb.destroy(profile);
+    return true;
   }
 
   syncNow(): void {
@@ -108,14 +127,17 @@ export class AccountController {
   }
 
   // Progress made while signed out belongs to the person signing in, unless
-  // they say otherwise. Moved, not copied, so it is not offered again.
+  // they say otherwise. Moved, not copied. Only what the account lacks is
+  // offered: the signed-out vault copy (ihobs/progress/anon/) outlives the
+  // move and is read back in after a sign-out, and those events must not be
+  // offered again on the next sign-in.
   private async offerMerge(target: LearnerStore, email: string): Promise<void> {
     const anon = new LearnerDb(ANON_PROFILE);
     const events = await anon.allEvents();
     anon.close();
-    if (!events.length) return;
-    if (!(await this.host.confirmMerge(events.length, email))) return;
-    await target.adopt(events);
-    await LearnerDb.destroy(ANON_PROFILE);
+    const fresh = await target.db.missing(events);
+    if (fresh.length && !(await this.host.confirmMerge(fresh.length, email))) return;
+    if (fresh.length) await target.adopt(fresh);
+    if (events.length) await LearnerDb.destroy(ANON_PROFILE);
   }
 }

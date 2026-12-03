@@ -322,6 +322,12 @@ export class App {
         `This device has ${count} review${count === 1 ? "" : "s"} recorded while signed out.\n\n` +
           `Add them to ${email}? (Cancel keeps them on this device, signed out.)`
       ),
+    confirmDiscard: async (count) =>
+      window.confirm(
+        `${count} review${count === 1 ? " hasn't" : "s haven't"} reached the sync server yet ` +
+          `(offline, or the server could not be reached). Removing progress from this device now could lose ` +
+          `${count === 1 ? "it" : "them"}.\n\nRemove anyway? (Cancel stays signed in; they upload once the server is reachable.)`
+      ),
     onAccountChange: () => this.renderAccount()
   });
   // Deck id of the open document, once its identity has been resolved.
@@ -697,6 +703,19 @@ export class App {
     // Tab shortcuts. Capture phase so the player's plain 1–4 handler never sees
     // Alt+digit, and so nothing else can claim these combos first.
     window.addEventListener("keydown", (e) => this.tabKey(e), true);
+
+    // Coming back to the app: another browser, or another machine through a
+    // synced folder, may have written to the open deck's vault copy of
+    // progress meanwhile. One small file read picks that up, signed in or not.
+    window.addEventListener("focus", () => {
+      const learner = this.learner;
+      const deck = this.currentDeck;
+      const path = this.currentPath;
+      if (!learner || !deck || !path || !this.vault) return;
+      void this.mergeVaultCopy(path, deck, learner).catch((err) =>
+        console.warn("Could not re-read the vault copy of progress", err)
+      );
+    });
 
     // Crossing the drawer breakpoint toggles the mobile mode: entering it tucks
     // any open drawers away; leaving it restores the desktop persistent panels.
@@ -2886,7 +2905,7 @@ export class App {
       await learner.db.setMeta(flag, true);
     }
     // Legacy rows just imported belong in the vault copy too.
-    this.mirror.schedule(this.mirrorTarget(path, deck, learner), () => learner.snapshot(deck));
+    this.queueMirror(path, deck, learner);
     if (seq !== this.loadSeq || learner !== this.learner) return;
     this.currentDeck = deck;
   }
@@ -2920,11 +2939,20 @@ export class App {
    */
   private async mergeVaultCopy(docPath: string, deck: string, learner: LearnerStore): Promise<void> {
     if (!this.vault) return;
-    const target = this.mirrorTarget(docPath, deck, learner);
-    const disk = await readMirror(target);
-    this.mirror.known(target, disk.text);
+    const disk = await readMirror(this.mirrorTarget(docPath, deck, learner));
     if (disk.events.length) await learner.adopt(disk.events);
-    this.mirror.schedule(target, () => learner.snapshot(deck));
+    this.queueMirror(docPath, deck, learner);
+  }
+
+  // Queues a vault write of one deck's progress (read-merge-write: see
+  // MirrorWriter). Everything is captured now, so a document or account switch
+  // before it fires cannot redirect it.
+  private queueMirror(docPath: string, deck: string, learner: LearnerStore): void {
+    this.mirror.schedule(
+      this.mirrorTarget(docPath, deck, learner),
+      () => learner.snapshot(deck),
+      (events) => learner.adopt(events)
+    );
   }
 
   private mirrorTarget(docPath: string, deck: string, learner: LearnerStore): MirrorTarget {
@@ -2937,13 +2965,12 @@ export class App {
     };
   }
 
-  // Queues a vault write of the open deck's progress. The target is captured
-  // now, so a document or account switch before it fires cannot redirect it.
+  // Queues a vault write of the open deck's progress.
   private scheduleMirror(): void {
     const learner = this.learner;
     const deck = this.currentDeck;
     if (!learner || !deck || !this.vault || !this.currentPath) return;
-    this.mirror.schedule(this.mirrorTarget(this.currentPath, deck, learner), () => learner.snapshot(deck));
+    this.queueMirror(this.currentPath, deck, learner);
   }
 
   /**

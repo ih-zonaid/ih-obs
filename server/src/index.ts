@@ -5,7 +5,7 @@
 //   POST /auth/logout                          → {}
 //   GET  /auth/me                              → {user}
 //   POST /sync/push     {events: LearnerEvent[]} → {accepted, rejected}
-//   GET  /sync/pull?since=<seq>&limit=<n>      → {events, cursor, more}
+//   GET  /sync/pull?since=<seq>&limit=<n>      → {events, cursor, more, epoch}
 //
 // Auth is a bearer token, not a cookie, so cross-origin calls from the app
 // (a static host, or a chrome-extension:// page) need no CSRF handling.
@@ -23,7 +23,12 @@ interface User {
   email: string;
 }
 
+const DAY_MS = 86_400_000;
+// Sliding: a session used at least once in this many days never expires.
 const SESSION_DAYS = 90;
+// Event times come from device clocks. One set far ahead would win every
+// later review of its cards forever, so times past this are refused.
+const MAX_CLOCK_SKEW_MS = DAY_MS;
 const PBKDF2_ITERATIONS = 100_000; // the Workers runtime maximum
 const MAX_BODY = 1_000_000;
 const PUSH_MAX = 500;
@@ -147,7 +152,7 @@ async function startSession(env: Env, user: User): Promise<Response> {
   const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const now = Date.now();
   await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)")
-    .bind(await sha256Hex(token), user.id, now, now + SESSION_DAYS * 86_400_000)
+    .bind(await sha256Hex(token), user.id, now, now + SESSION_DAYS * DAY_MS)
     .run();
   return json({ token, user });
 }
@@ -182,13 +187,22 @@ function bearer(req: Request): string | null {
 async function authed(req: Request, env: Env): Promise<User> {
   const token = bearer(req);
   if (!token) throw new HttpError(401, "sign in required");
+  const hash = await sha256Hex(token);
+  const now = Date.now();
   const row = await env.DB.prepare(
-    "SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?"
+    "SELECT u.id, u.email, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?"
   )
-    .bind(await sha256Hex(token), Date.now())
-    .first<User>();
+    .bind(hash, now)
+    .first<User & { expires_at: number }>();
   if (!row) throw new HttpError(401, "session expired");
-  return row;
+  // Extend a session in use, at most once a day, so an active device is never
+  // signed out in the middle of studying.
+  if (row.expires_at < now + (SESSION_DAYS - 1) * DAY_MS) {
+    await env.DB.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+      .bind(now + SESSION_DAYS * DAY_MS, hash)
+      .run();
+  }
+  return { id: row.id, email: row.email };
 }
 
 async function logout(req: Request, env: Env): Promise<Response> {
@@ -216,7 +230,7 @@ function str(v: unknown, max: number): string | null {
 
 // Light validation only: the row is the client scheduler's business. The
 // server checks shape and size so one bad client cannot poison other devices.
-function asWireEvent(raw: unknown): WireEvent | null {
+function asWireEvent(raw: unknown, now: number): WireEvent | null {
   if (!raw || typeof raw !== "object") return null;
   const e = raw as Record<string, unknown>;
   const id = str(e.id, 200);
@@ -225,6 +239,7 @@ function asWireEvent(raw: unknown): WireEvent | null {
   const kind = typeof e.kind === "string" && KINDS.has(e.kind) ? e.kind : null;
   if (!id || !deck || !mark || !kind) return null;
   if (typeof e.at !== "number" || !Number.isFinite(e.at)) return null;
+  if (e.at <= 0 || e.at > now + MAX_CLOCK_SKEW_MS) return null;
   const grade = typeof e.grade === "string" && GRADES.has(e.grade) ? e.grade : null;
   const row = kind === "forget" ? null : e.row;
   if (kind !== "forget" && (!row || typeof row !== "object")) return null;
@@ -247,7 +262,7 @@ async function push(req: Request, env: Env, user: User): Promise<Response> {
   );
   const statements: D1PreparedStatement[] = [];
   for (const raw of list) {
-    const e = asWireEvent(raw);
+    const e = asWireEvent(raw, now);
     if (!e) {
       const id = raw && typeof raw === "object" ? (raw as { id?: unknown }).id : null;
       if (typeof id === "string") rejected.push(id);
@@ -286,7 +301,20 @@ async function pull(req: Request, env: Env, user: User): Promise<Response> {
     device: r.device,
     row: r.row ? JSON.parse(r.row) : null
   }));
-  return json({ events, cursor: page.length ? page[page.length - 1].seq : since, more });
+  return json({ events, cursor: page.length ? page[page.length - 1].seq : since, more, epoch: await epoch(env) });
+}
+
+// Read on every pull, never cached: isolates holding different values after a
+// bump would make clients see the epoch flip back and forth, and each flip
+// re-pushes their whole log. Null (clients then skip the check) until
+// migration 0002 has run.
+async function epoch(env: Env): Promise<string | null> {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'epoch'").first<{ value: string }>();
+    return row?.value ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // ---- router -------------------------------------------------------------------

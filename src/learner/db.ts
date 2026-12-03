@@ -101,7 +101,32 @@ export class LearnerDb {
     return added;
   }
 
-  /** Up to `limit` queued events, oldest first by id order. */
+  /** The events of `events` this log does not hold (by id). */
+  async missing(events: LearnerEvent[]): Promise<LearnerEvent[]> {
+    if (!events.length) return [];
+    const db = await this.db();
+    const store = db.transaction(EVENTS, "readonly").objectStore(EVENTS);
+    const out: LearnerEvent[] = [];
+    for (const e of events) if ((await req(store.getKey(e.id))) === undefined) out.push(e);
+    return out;
+  }
+
+  /**
+   * Queues every event in the log for upload again. For a server that has
+   * lost what it was sent (its database was recreated): pushing is
+   * idempotent, so whatever it does still hold is simply skipped.
+   */
+  async requeueAll(): Promise<number> {
+    const db = await this.db();
+    const t = db.transaction([EVENTS, OUTBOX], "readwrite");
+    const ids = (await req(t.objectStore(EVENTS).getAllKeys())) as string[];
+    const queue = t.objectStore(OUTBOX);
+    for (const id of ids) queue.put({ id });
+    await done(t);
+    return ids.length;
+  }
+
+  /** Up to `limit` queued events, in event-id order (random, not by age). */
   async pending(limit: number): Promise<LearnerEvent[]> {
     const db = await this.db();
     const t = db.transaction([OUTBOX, EVENTS], "readonly");

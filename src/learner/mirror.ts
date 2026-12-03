@@ -1,6 +1,6 @@
 import { ensureDirPath, readText, writeText } from "../vault/fs";
 import { DATA_DIR } from "../store/dataDir";
-import { asEvent, type LearnerEvent } from "./events";
+import { asEvent, latestByMark, type LearnerEvent } from "./events";
 
 // The vault copy of study progress. Browser storage (IndexedDB) can be wiped by
 // clearing site data or by switching browsers; the vault is the user's own
@@ -76,15 +76,30 @@ export async function writeMirror(t: MirrorTarget, text: string): Promise<void> 
   await writeText(dir, name, text);
 }
 
+interface MirrorJob {
+  target: MirrorTarget;
+  // The browser's latest event per card for the deck, read at write time.
+  events: () => LearnerEvent[];
+  // Takes in events found only in the file.
+  absorb: (events: LearnerEvent[]) => Promise<unknown>;
+}
+
 /**
  * Coalesces writes: grading a run of cards rewrites the file once, shortly
  * after the run, not once per grade. Each pending write keeps the target it
  * was scheduled for, so switching documents or accounts cannot redirect it.
+ *
+ * Every write is read-merge-write. The file may have changed since this
+ * browser last read it: another browser on the same vault, or another machine
+ * through a synced folder (iCloud, Dropbox, Syncthing). Writing this browser's
+ * snapshot over it would drop that device's newer reviews, so the file is read
+ * again, what only it holds is absorbed into the browser, and the union is
+ * written. (A write landing between the read and the write can still be lost;
+ * the window is one file read long.)
  */
 export class MirrorWriter {
-  private readonly pending = new Map<string, { target: MirrorTarget; events: () => LearnerEvent[] }>();
+  private readonly pending = new Map<string, MirrorJob>();
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private readonly last = new Map<string, string>();
 
   constructor(private readonly delayMs = 1000) {
     // Leaving the page: write now rather than lose the last second of grades.
@@ -93,13 +108,8 @@ export class MirrorWriter {
     });
   }
 
-  /** Remembers what is on disk, so an unchanged deck is not rewritten. */
-  known(t: MirrorTarget, text: string | null): void {
-    if (text !== null) this.last.set(key(t), text);
-  }
-
-  schedule(target: MirrorTarget, events: () => LearnerEvent[]): void {
-    this.pending.set(key(target), { target, events });
+  schedule(target: MirrorTarget, events: MirrorJob["events"], absorb: MirrorJob["absorb"]): void {
+    this.pending.set(key(target), { target, events, absorb });
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.flush(), this.delayMs);
   }
@@ -109,13 +119,22 @@ export class MirrorWriter {
     this.timer = null;
     const jobs = [...this.pending.values()];
     this.pending.clear();
-    for (const { target, events } of jobs) {
-      const k = key(target);
-      const text = mirrorText(target, events());
-      if (this.last.get(k) === text) continue;
+    for (const { target, events, absorb } of jobs) {
       try {
+        const disk = await readMirror(target);
+        if (disk.events.length) {
+          try {
+            await absorb(disk.events);
+          } catch (err) {
+            // The file still gets the union below; the browser catches up the
+            // next time the document opens.
+            console.warn("Could not merge the vault copy of progress", err);
+          }
+        }
+        const merged = [...latestByMark([...disk.events, ...events()]).values()];
+        const text = mirrorText(target, merged);
+        if (text === disk.text) continue;
         await writeMirror(target, text);
-        this.last.set(k, text);
       } catch (err) {
         console.error("Could not write progress to the vault", err);
       }
@@ -124,7 +143,7 @@ export class MirrorWriter {
 }
 
 // Handles have no stable id of their own; number them per session so two
-// vaults holding the same deck never share a pending write or a cache entry.
+// vaults holding the same deck never share a pending write.
 const vaultIds = new WeakMap<FileSystemDirectoryHandle, number>();
 let nextVault = 1;
 

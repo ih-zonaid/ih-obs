@@ -31,6 +31,22 @@ npm run deploy
 Then build the app with `VITE_SYNC_URL=https://ihobs-sync.<you>.workers.dev`.
 Without `VITE_SYNC_URL` the app has no account control and stays fully local.
 
+## Epoch
+
+`meta.epoch` (migration 0002) names this database's generation and is sent
+with every pull. A client that sees it change resets its cursor and pushes its
+whole log again. A recreated database gets a new one from the migration. Bump
+it by hand after the server starts accepting events it used to reject (a new
+event kind), so clients resend what was refused:
+
+```sh
+npx wrangler d1 execute ihobs --remote \
+  --command "UPDATE meta SET value = lower(hex(randomblob(16))) WHERE key = 'epoch'"
+```
+
+Every client re-pushes everything after a bump, so do it only for those two
+reasons.
+
 ## Not yet
 
 - Password reset / email verification (needs an email provider).

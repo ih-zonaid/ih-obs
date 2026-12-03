@@ -20,6 +20,8 @@ export interface PullPage {
   events: unknown[];
   cursor: number;
   more: boolean;
+  // The server database's generation; absent from servers that predate it.
+  epoch?: string | null;
 }
 
 /** `status` 0 means the request never reached the server (offline, DNS, CORS). */

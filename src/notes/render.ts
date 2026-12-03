@@ -1,14 +1,12 @@
+import DOMPurify from "dompurify";
 import { marked } from "marked";
 
-// Strips the vectors that matter for a local, offline reader: script tags,
-// inline event handlers, and javascript: URLs. Not a full sanitizer, but the
-// input is the user's own vault, so this is proportionate.
+// Markdown can come from anyone (a shared vault, downloaded notes), and the
+// page holds a sync token and handles to the user's folders, so its HTML goes
+// through a real sanitizer: no scripts, handlers, or javascript: URLs survive
+// in any spelling. Classes and data-* attributes (wiki links) are kept.
 export function safe(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/ on\w+="[^"]*"/gi, "")
-    .replace(/ on\w+='[^']*'/gi, "")
-    .replace(/javascript:/gi, "");
+  return DOMPurify.sanitize(html);
 }
 
 // Turns [[target]] / [[target|alias]] into anchors. Relative targets get the
