@@ -25,6 +25,8 @@ export interface NotePreviewOptions {
   body: string;
   // Thumbnail data URL for a drawing attached to the note, resolved lazily.
   drawing?: Promise<string | null>;
+  // Public https image shown in the card; loaded by the browser on demand.
+  imageUrl?: string;
   path?: string;
   anchor: { x: number; y: number };
   // Fired as the pointer enters/leaves the card, so the caller can keep it
@@ -271,6 +273,22 @@ export class NotePreview {
         img.addEventListener("load", () => this.place(el, opts.anchor.x, opts.anchor.y));
         img.src = url;
       });
+      el.appendChild(img);
+    }
+
+    if (opts.imageUrl) {
+      const img = document.createElement("img");
+      img.className = "note-hover-drawing";
+      img.alt = "image";
+      img.referrerPolicy = "no-referrer";
+      img.addEventListener("load", () => this.place(el, opts.anchor.x, opts.anchor.y));
+      img.addEventListener("error", () => {
+        const err = document.createElement("div");
+        err.className = "note-hover-error";
+        err.textContent = `image failed to load: ${opts.imageUrl}`;
+        img.replaceWith(err);
+      });
+      img.src = opts.imageUrl;
       el.appendChild(img);
     }
 

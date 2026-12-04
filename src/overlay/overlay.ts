@@ -39,6 +39,8 @@ export interface NotePin {
   at: NoteAnchor;
   // A pin that holds an Excalidraw drawing, drawn with its own icon and colour.
   drawing?: boolean;
+  // A pin pointing at a remote image: drawn with an image icon.
+  image?: boolean;
 }
 
 export interface OverlayOptions {
@@ -1139,12 +1141,15 @@ export class Overlay {
       if (!layer) continue;
       const { w, h } = this.surfaceSize(pin.at.page);
       const el = document.createElement("div");
-      el.className = pin.drawing ? "ihobs-note-pin drawing" : "ihobs-note-pin";
+      const kind = pin.drawing ? "drawing" : pin.image ? "image" : "";
+      el.className = kind ? `ihobs-note-pin ${kind}` : "ihobs-note-pin";
       el.dataset.id = pin.id;
       el.title = pin.drawing
         ? "pinned drawing — click to open · drag to move"
-        : "pinned note — click to open · drag to move";
-      el.appendChild(icon(pin.drawing ? "pen" : "pin", 11));
+        : pin.image
+          ? "pinned image — hover to preview · click to open · drag to move"
+          : "pinned note — click to open · drag to move";
+      el.appendChild(icon(pin.drawing ? "pen" : pin.image ? "image" : "pin", 11));
       el.style.left = `${pin.at.x * w}px`;
       el.style.top = `${pin.at.y * h}px`;
       el.addEventListener("pointerdown", (e) => this.pinPointerDown(e, pin, el, layer));

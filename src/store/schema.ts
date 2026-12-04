@@ -237,6 +237,9 @@ export interface Note {
   // Id of an Excalidraw scene stored at `ihobs/drawings/<id>.excalidraw`. A
   // note may be a drawing alone (empty body).
   drawing?: string;
+  // A public https image the note points at. Never downloaded: the pin shows an
+  // image icon and the hover card loads it. A note may be this alone.
+  imageUrl?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -1237,7 +1240,8 @@ function migrateNotes(raw: unknown): Note[] {
     if (!n || typeof n !== "object") continue;
     if (typeof n.target !== "string" || !n.target) continue;
     const drawing = typeof n.drawing === "string" && n.drawing ? n.drawing : undefined;
-    if (typeof n.body !== "string" || (!n.body.trim() && !drawing)) continue;
+    const imageUrl = typeof n.imageUrl === "string" ? normalizeImageUrl(n.imageUrl) ?? undefined : undefined;
+    if (typeof n.body !== "string" || (!n.body.trim() && !drawing && !imageUrl)) continue;
     const id = typeof n.id === "string" && n.id ? n.id : newNoteId();
     if (seen.has(id)) continue;
     seen.add(id);
@@ -1251,6 +1255,7 @@ function migrateNotes(raw: unknown): Note[] {
       quote: typeof n.quote === "string" ? n.quote : undefined,
       page: typeof n.page === "number" ? n.page : at?.page,
       drawing,
+      imageUrl,
       createdAt: typeof n.createdAt === "number" ? n.createdAt : Date.now(),
       updatedAt: typeof n.updatedAt === "number" ? n.updatedAt : Date.now()
     });

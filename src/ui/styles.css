@@ -2274,6 +2274,9 @@ body.resizing { cursor: col-resize; user-select: none; }
    square with a pen, against the blue round pin. */
 .ihobs-note-pin.drawing { background: #f5a524; border-radius: 5px; width: 19px; height: 19px; }
 .ihobs-note-pin.drawing:hover { background: #ffc15c; }
+.ihobs-note-pin.image { background: #3fb68b; border-radius: 5px; width: 19px; height: 19px; }
+.ihobs-note-pin.image:hover { background: #6fd3ae; }
+.note-hover-error { font-size: 11px; color: #ff9e64; word-break: break-all; margin: 4px 0; }
 
 /* ---- Sign-in dialog ------------------------------------------------------ */
 .signin {

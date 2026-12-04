@@ -3422,7 +3422,7 @@ export class App {
       // drawing away; the panel's delete button removes the whole note.
       onDelete: existing
         ? () =>
-            existing.drawing
+            existing.drawing || existing.imageUrl
               ? void this.saveNote(anchor.kind, anchor.target, "", existing)
               : void this.deleteNote(existing.id)
         : undefined
@@ -3536,28 +3536,42 @@ export class App {
     );
   }
 
-  // Context menu "Place image from URL…": a public https image, referenced by
-  // its link only (nothing is downloaded into the vault), centred on the click.
+  // Context menu "Place image from URL…": drops a pin that points at a public
+  // https image. Nothing is downloaded; the pin shows an image icon and the
+  // hover card loads the picture. The pin is a note, so it can also carry text.
   private placeUrlImage(at: NoteAnchor): void {
-    const raw = window.prompt("Public image URL (https://…)");
-    if (raw === null || !raw.trim()) return;
+    const url = this.askImageUrl();
+    if (!url) return;
+    const now = Date.now();
+    const id = newNoteId();
+    this.notes.push({
+      id,
+      target: id,
+      targetKind: "point",
+      body: "",
+      at,
+      page: at.page,
+      imageUrl: url,
+      createdAt: now,
+      updatedAt: now
+    });
+    void this.afterNotesChanged();
+  }
+
+  // Prompts for an https image link; null when cancelled or rejected.
+  private askImageUrl(current = ""): string | null {
+    const raw = window.prompt("Public image URL (https://…)", current);
+    if (raw === null || !raw.trim()) return null;
     const url = normalizeImageUrl(raw);
-    if (!url) {
-      window.alert("Only https:// image links are supported.");
-      return;
-    }
-    const w = 0.36;
-    const h = 0.28;
-    this.addImageMark(
-      { source: { kind: "url", url } },
-      {
-        page: at.page,
-        x: Math.min(1 - w, Math.max(0, at.x - w / 2)),
-        y: Math.min(1 - h, Math.max(0, at.y - h / 2)),
-        w,
-        h
-      }
-    );
+    if (!url) window.alert("Only https:// image links are supported.");
+    return url;
+  }
+
+  private async afterNotesChanged(): Promise<void> {
+    this.refreshNotes();
+    this.overlay?.repaint();
+    this.segLayer?.setData(this.entities);
+    await this.persistNotes();
   }
 
   private addImageMark(ref: ImageRef, span: Span): void {
@@ -3643,7 +3657,7 @@ export class App {
   private notePins(): NotePin[] {
     const pins: NotePin[] = [];
     for (const n of this.notes) {
-      if (n.targetKind === "point" && n.at) pins.push({ id: n.id, at: n.at, drawing: !!n.drawing });
+      if (n.targetKind === "point" && n.at) pins.push({ id: n.id, at: n.at, drawing: !!n.drawing, image: !!n.imageUrl && !n.drawing });
     }
     return pins;
   }
@@ -3663,6 +3677,31 @@ export class App {
         onSelect: () => void this.openDrawingTarget("point", id)
       },
       ...(note.drawing ? [this.drawingPlacementItem(note.drawing, note.at)] : []),
+      {
+        label: note.imageUrl ? "Change image URL…" : "Add image URL…",
+        hint: "https link",
+        onSelect: () => {
+          const url = this.askImageUrl(note.imageUrl ?? "");
+          if (!url) return;
+          note.imageUrl = url;
+          note.updatedAt = Date.now();
+          void this.afterNotesChanged();
+        }
+      },
+      ...(note.imageUrl
+        ? [
+            {
+              label: "Remove image",
+              onSelect: () => {
+                note.imageUrl = undefined;
+                note.updatedAt = Date.now();
+                // A note left with nothing at all is noise; drop it.
+                if (!note.body.trim() && !note.drawing) void this.deleteNote(note.id);
+                else void this.afterNotesChanged();
+              }
+            } as ContextMenuEntry
+          ]
+        : []),
       "separator",
       { label: "Delete note", danger: true, onSelect: () => void this.deleteNote(id) }
     ];
@@ -3778,7 +3817,7 @@ export class App {
   private hoverNote(kind: NoteTargetKind, id: string, x: number, y: number): void {
     const anchor = this.noteAnchor(kind, id);
     const note = this.notes.find((n) => n.target === anchor.target);
-    if (!note?.body.trim() && !note?.drawing) return;
+    if (!note?.body.trim() && !note?.drawing && !note?.imageUrl) return;
     this.clearNotePreviewTimer();
     this.requestPreview({ kind: "note", targetKind: kind, id, x, y });
   }
@@ -3807,7 +3846,7 @@ export class App {
     if (req.kind === "note") {
       const anchor = this.noteAnchor(req.targetKind, req.id);
       const note = this.notes.find((n) => n.target === anchor.target);
-      if (!note?.body.trim() && !note?.drawing) return;
+      if (!note?.body.trim() && !note?.drawing && !note?.imageUrl) return;
       const label = this.noteLabel(anchor.kind, anchor.target);
       const page = this.notePage(anchor.kind, anchor.target);
       showNotePreview({
@@ -3815,6 +3854,7 @@ export class App {
         quote: note.quote,
         body: note.body,
         drawing: note.drawing ? this.drawingThumb(note.drawing) : undefined,
+        imageUrl: note.imageUrl,
         path: this.currentPath ?? "",
         anchor: { x: req.x, y: req.y + 6 },
         onHoverChange: (over) => this.previewHover(over),
@@ -3947,6 +3987,7 @@ export class App {
         id: n.id,
         body: n.body,
         drawing: n.drawing,
+        imageUrl: n.imageUrl,
         quote: n.quote,
         target: n.target,
         targetKind: n.targetKind,

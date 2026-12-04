@@ -5,6 +5,7 @@ export interface NoteRow {
   id: string;
   body: string;
   drawing?: string;
+  imageUrl?: string;
   quote?: string;
   target: string;
   targetKind: NoteTargetKind;
@@ -140,6 +141,13 @@ export class NotesPanel {
         else img.remove();
       });
       el.appendChild(img);
+    }
+
+    if (row.imageUrl) {
+      const link = document.createElement("div");
+      link.className = "note-row-body";
+      link.textContent = `image: ${row.imageUrl}`;
+      el.appendChild(link);
     }
 
     if (row.body.trim()) {
