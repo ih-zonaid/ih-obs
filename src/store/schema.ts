@@ -112,7 +112,22 @@ export interface Point {
 // vault-relative path. Deliberately no copies and no external handles yet.
 export type ImageSource =
   | { kind: "drawing"; id: string }
-  | { kind: "vault"; path: string };
+  | { kind: "vault"; path: string }
+  | { kind: "url"; url: string };
+
+// A remote image reference is only ever a plain https URL. Anything else
+// (http, data:, javascript:, file:, blob:) is rejected, because sidecars can
+// arrive from a shared vault or sync and must not make the page load or run
+// arbitrary things. Returns the normalized URL, or null when unacceptable.
+export function normalizeImageUrl(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
 
 export interface ImageRef {
   source: ImageSource;
@@ -120,7 +135,8 @@ export interface ImageRef {
 
 // Stable cache key for an image source, shared by the app and the overlay.
 export function imageKey(source: ImageSource): string {
-  return source.kind === "drawing" ? `drawing:${source.id}` : `vault:${source.path}`;
+  if (source.kind === "drawing") return `drawing:${source.id}`;
+  return source.kind === "url" ? `url:${source.url}` : `vault:${source.path}`;
 }
 
 // A frame's optional free-quad outline: four page-normalized corners, clockwise
@@ -1188,6 +1204,10 @@ function asImageRef(raw: unknown): ImageRef | undefined {
   }
   if (source.kind === "vault" && typeof source.path === "string" && source.path) {
     return { source: { kind: "vault", path: source.path } };
+  }
+  if (source.kind === "url" && typeof source.url === "string") {
+    const url = normalizeImageUrl(source.url);
+    if (url) return { source: { kind: "url", url } };
   }
   return undefined;
 }

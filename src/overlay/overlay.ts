@@ -1334,7 +1334,9 @@ export class Overlay {
     el.title =
       ref.source.kind === "drawing"
         ? "drawing on page — click to select · double-click to edit · right-click for options"
-        : "image on page — click to select · right-click for options";
+        : ref.source.kind === "url"
+          ? `image from ${ref.source.url} — click to select · right-click for options`
+          : "image on page — click to select · right-click for options";
 
     const img = document.createElement("img");
     img.alt = "";
@@ -1343,9 +1345,23 @@ export class Overlay {
     const url = this.imageUrls.get(key);
     if (url) {
       img.src = url;
+      if (ref.source.kind === "url") {
+        // A dead link, blocked host or non-image: show the same missing state.
+        const link = ref.source.url;
+        img.addEventListener("error", () => {
+          el.classList.add("missing");
+          el.title = `image failed to load: ${link}`;
+          img.remove();
+        });
+      }
     } else if (url === null) {
       el.classList.add("missing");
-      el.title = ref.source.kind === "vault" ? `missing image: ${ref.source.path}` : "missing drawing";
+      el.title =
+        ref.source.kind === "vault"
+          ? `missing image: ${ref.source.path}`
+          : ref.source.kind === "url"
+            ? `invalid image link: ${ref.source.url}`
+            : "missing drawing";
     } else if (!this.imagePending.has(key)) {
       this.imagePending.add(key);
       const pending = this.options.imageUrl?.(ref.source);

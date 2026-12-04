@@ -64,6 +64,7 @@ import {
   frames,
   groupMembers,
   imageKey,
+  normalizeImageUrl,
   intersect,
   isAnchor,
   isBox,
@@ -493,6 +494,11 @@ export class App {
           label: "Pin drawing here…",
           hint: "excalidraw",
           onSelect: () => void this.openDrawingTarget("point", newNoteId(), at)
+        },
+        {
+          label: "Place image from URL…",
+          hint: "https link",
+          onSelect: () => this.placeUrlImage(at)
         },
         "separator"
       );
@@ -3530,6 +3536,30 @@ export class App {
     );
   }
 
+  // Context menu "Place image from URL…": a public https image, referenced by
+  // its link only (nothing is downloaded into the vault), centred on the click.
+  private placeUrlImage(at: NoteAnchor): void {
+    const raw = window.prompt("Public image URL (https://…)");
+    if (raw === null || !raw.trim()) return;
+    const url = normalizeImageUrl(raw);
+    if (!url) {
+      window.alert("Only https:// image links are supported.");
+      return;
+    }
+    const w = 0.36;
+    const h = 0.28;
+    this.addImageMark(
+      { source: { kind: "url", url } },
+      {
+        page: at.page,
+        x: Math.min(1 - w, Math.max(0, at.x - w / 2)),
+        y: Math.min(1 - h, Math.max(0, at.y - h / 2)),
+        w,
+        h
+      }
+    );
+  }
+
   private addImageMark(ref: ImageRef, span: Span): void {
     const overlay = this.overlay;
     if (!overlay) return;
@@ -3567,6 +3597,9 @@ export class App {
     if (source.kind === "drawing") {
       const svg = await this.drawings?.readSvg(source.id);
       url = svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : null;
+    } else if (source.kind === "url") {
+      // Loaded straight by the <img>; a dead link surfaces via its error event.
+      url = normalizeImageUrl(source.url);
     } else {
       url = await this.readVaultImageUrl(source.path);
     }
