@@ -32,6 +32,10 @@ import { scrollIntoContainer, scrollParent } from "../ui/scroll";
 
 export type OverlayMode = "none" | "occlude" | "highlight" | "line" | "ink" | "text";
 
+// An occlusion that is not (yet) a card is drawn in this neutral grey, so the
+// marks still waiting to become cards stand apart from the ones being reviewed.
+const UNCARDED_OCCLUSION_COLOR = "#8a8f98";
+
 // A note pinned to a point on a page. The overlay only needs the id and where
 // it sits, so notes stay owned by the app (and its Notes panel).
 export interface NotePin {
@@ -1058,7 +1062,9 @@ export class Overlay {
       el.style.height = `${span.h * h}px`;
       if (isHeading(r)) el.classList.add("heading");
       if (markKind(r) === "occlusion") {
-        el.style.background = r.color ?? DEFAULT_OCCLUSION_COLOR;
+        // A group is one card held by one member, so any carded member counts.
+        const carded = !!r.card || (!!r.groupId && groupMembers(this.marks, r).some((m) => m.card));
+        el.style.background = carded ? (r.color ?? DEFAULT_OCCLUSION_COLOR) : UNCARDED_OCCLUSION_COLOR;
       } else {
         // Highlights expose their color as a var so each theme can compose it
         // as a translucent tint (multiply in light, screen in dark).
