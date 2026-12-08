@@ -103,6 +103,10 @@ class RatingPopover {
     el.style.top = `${Math.max(8, top)}px`;
   }
 
+  isOpen(): boolean {
+    return this.el !== null;
+  }
+
   hide(): void {
     if (!this.el) return;
     window.removeEventListener("pointerdown", this.onDocPointerDown, true);
@@ -119,4 +123,9 @@ const popover = new RatingPopover();
 
 export function openRatingPopover(opts: RatingPopoverOptions): void {
   popover.open(opts);
+}
+
+// Global shortcuts check this: while the card is up, plain letters belong to it.
+export function isRatingPopoverOpen(): boolean {
+  return popover.isOpen();
 }

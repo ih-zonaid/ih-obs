@@ -68,6 +68,8 @@ export interface OverlayOptions {
   onTextDraft?(span: Span, x: number, y: number): void;
   // Double-click on a committed textbox, so it can be re-edited in place.
   onTextEdit?(id: string, x: number, y: number): void;
+  // Click on a committed textbox: select it so the transform can move/resize it.
+  onTextSelect?(id: string): void;
   // Resolves an image placement's source to a URL the overlay can paint. The
   // overlay caches the result per source for the session.
   imageUrl?(source: ImageSource): Promise<string | null>;
@@ -283,11 +285,15 @@ export class Overlay {
   // fallback — is what shows. For those tall bands the hover preview band
   // (hoverMove) is the honest cue, which is why it is kept.
   private updateCursor(): void {
-    if (this.mode === "ink") {
-      for (const layer of this.layers.values()) layer.style.cursor = "crosshair";
-      return;
-    }
-    if (this.mode === "text") {
+    // A crosshair means "a mark tool is armed". Occlude and highlight draw a
+    // free rectangle, so without it the `o` / `h` shortcuts would be invisible
+    // until the first drag.
+    if (
+      this.mode === "ink" ||
+      this.mode === "text" ||
+      this.mode === "occlude" ||
+      this.mode === "highlight"
+    ) {
       for (const layer of this.layers.values()) layer.style.cursor = "crosshair";
       return;
     }
@@ -360,6 +366,15 @@ export class Overlay {
   setTextStyle(color: string, weight?: number): void {
     this.textColor = color;
     if (weight !== undefined) this.textWeight = weight;
+  }
+
+  // Font size of one existing textbox (fraction of page width, like weight).
+  setTextWeight(id: string, weight: number, opts?: { silent?: boolean }): void {
+    const r = this.marks.find((x) => x.id === id && isText(x));
+    if (!r) return;
+    r.weight = weight;
+    this.paint();
+    if (!opts?.silent) this.options.onChange(this.marks);
   }
 
   getTextStyle(): { color: string; weight: number } {
@@ -1312,6 +1327,10 @@ export class Overlay {
     el.style.fontSize = `${Math.max(6, (r.weight ?? TEXT_WEIGHT) * w)}px`;
     el.title = r.text;
     el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.options.onTextSelect?.(r.id);
+    });
     el.addEventListener("dblclick", (e) => {
       e.stopPropagation();
       this.options.onTextEdit?.(r.id, e.clientX, e.clientY);

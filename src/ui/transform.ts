@@ -42,7 +42,7 @@ export interface TransformOptions {
   onEdgeCommit?(edge: Edge, dx: number, dy: number): void;
   onQuadCancel?(): void;
   // Pointer released without moving: forward the click (e.g. reveal a mark).
-  onClick(): void;
+  onClick(x: number, y: number): void;
   // Right-click on the frame body: reopen the entity's menu, since the frame
   // covers the element that would normally receive it.
   onContext(x: number, y: number): void;
@@ -279,7 +279,7 @@ export class Transform {
     layer.releasePointerCapture(e.pointerId);
     this.drag = null;
     if (!drag.moved) {
-      this.options.onClick();
+      this.options.onClick(e.clientX, e.clientY);
     } else if (drag.corner !== undefined && drag.point) {
       this.options.onCornerCommit?.(drag.corner, drag.point);
     } else if (drag.edge && drag.delta) {

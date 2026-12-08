@@ -171,6 +171,8 @@ read inside the algorithm.
   - `EVENT_SCHEMA` in `sync/engine.ts`: bump it when the client learns a new
     event kind, so events it used to skip are pulled again.
   - "Sign out and remove progress" asks first when the outbox isn't empty.
+  - The full design (authored / personal / progress layers, the planned
+    personal layer, decisions and build order) is in `docs/layers-and-sync.md`.
 - **The algorithm seam** (`src/srs/registry.ts`): algorithms live in an id →
   algorithm table; each card pins `algo` at its first review, so a card never
   switches algorithms when the default changes. SM-2 is the intended second

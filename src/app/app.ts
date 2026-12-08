@@ -120,9 +120,9 @@ import { Explorer } from "../ui/explorer";
 import { Home } from "../ui/home";
 import { icon } from "../ui/icons";
 import { Outline, looseDeckId, looseNodeId } from "../ui/outline";
-import { openRatingPopover } from "../ui/ratingPopover";
+import { openRatingPopover, isRatingPopoverOpen } from "../ui/ratingPopover";
 import { NotesPanel, type NoteRow } from "../ui/notesPanel";
-import { hideNotePreview, openNoteEditor, showNotePreview } from "../ui/notePopover";
+import { hideNotePreview, isNoteEditorOpen, openNoteEditor, showNotePreview } from "../ui/notePopover";
 import { Palette } from "../ui/palette";
 import { Player, type PlayerItem, type PlayerNote } from "../ui/player";
 import { SegmentDrawer, type DrawTool } from "../ui/segmentDraw";
@@ -147,6 +147,13 @@ import {
 import "../ui/styles.css";
 
 const SCROLL_PREFIX = "ihobs:scroll:";
+// Textbox font-size presets (fraction of page width), shared by the text tool
+// menu (defaults for new boxes) and a box's own menu.
+const TEXT_SIZES: [string, number][] = [
+  ["Small", 0.014],
+  ["Medium", 0.022],
+  ["Large", 0.036]
+];
 // Note hover preview: wait this long on an indicator before showing the card,
 // then this long after leaving before hiding it (so the pointer can reach the
 // card's Edit button).
@@ -699,12 +706,18 @@ export class App {
     this.shell.scrim.addEventListener("click", () => this.closeDrawers());
 
     // Escape closes an open mobile drawer (or clears the palette overlay first,
-    // which owns Escape while it is up).
+    // which owns Escape while it is up). An armed mark tool is cleared before
+    // both, so Escape always means "back to normal selection" when drawing.
     window.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
+      if (this.clearTool()) return;
       if (this.palette.isOpen()) return;
       this.closeDrawers();
     });
+
+    // Mark-tool shortcuts (o / h). Capture phase, like the tab keys, so no
+    // tool-specific handler claims the letter first.
+    window.addEventListener("keydown", (e) => this.toolKey(e), true);
 
     // Tab shortcuts. Capture phase so the player's plain 1–4 handler never sees
     // Alt+digit, and so nothing else can claim these combos first.
@@ -1560,6 +1573,37 @@ export class App {
     });
   }
 
+  // o / g arm the occlusion tool, h the highlight tool; pressing the armed
+  // one again disarms it. Routed through the toolbar, so the button's active
+  // state, the overlay mode and interactivity all change through their one
+  // write path. Never steal the letter from a text field, a modal, or the player.
+  private toolKey(e: KeyboardEvent): void {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.isComposing) return;
+    const mode = e.key === "o" || e.key === "O" || e.key === "g" || e.key === "G"
+      ? "occlude"
+      : e.key === "h" || e.key === "H"
+        ? "highlight"
+        : null;
+    if (!mode) return;
+    if (!this.overlay || this.player?.isOpen() || this.palette.isOpen()) return;
+    if (isDrawingEditorOpen() || isNoteEditorOpen() || isRatingPopoverOpen()) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.toolbar.setMode(mode);
+  }
+
+  // Escape's meaning while drawing: drop an armed mark tool. Returns whether it
+  // did, so the same key still closes drawers when nothing was armed.
+  private clearTool(): boolean {
+    const drawing = this.mode !== "none" || !!this.drawTool;
+    if (!drawing) return false;
+    if (this.drawTool) this.setDrawTool(null);
+    this.toolbar.setMode("none");
+    return true;
+  }
+
   // Alt-based so the browser never reserves the combo (Ctrl+Tab and Cmd+W do).
   private tabKey(e: KeyboardEvent): void {
     if (!e.altKey) return;
@@ -1721,6 +1765,7 @@ export class App {
       onTextEdit: (id, x, y) => this.openTextEditor(id, null, x, y),
       imageUrl: (source) => this.imageUrl(source),
       onImageSelect: (id) => this.selectEntry(id, "mark"),
+      onTextSelect: (id) => this.selectEntry(id, "mark"),
       onImageOpen: (id) => this.openImageMark(id),
       ownerFor: (geom) => this.resolveOwner(geom),
       ownerLabel: (owner) => this.ownerLabel(owner),
@@ -1771,7 +1816,14 @@ export class App {
         this.transformSpan(this.activeId, span, origin);
         void this.persistEntities();
       },
-      onCancel: (origin) => this.transformSpan(this.activeId, origin, origin),
+      onCancel: (origin) => {
+        const base = this.textScaleBase;
+        if (base && base.id === this.activeId && base.origin === origin) {
+          this.overlay?.setTextWeight(base.id, base.weight, { silent: true });
+        }
+        this.textScaleBase = null;
+        this.transformSpan(this.activeId, origin, origin);
+      },
       onCornerPreview: (index, point) => this.previewQuadCorner(index, point),
       onCornerCommit: (index, point) => {
         this.previewQuadCorner(index, point);
@@ -1785,7 +1837,7 @@ export class App {
         void this.persistEntities();
       },
       onQuadCancel: () => this.cancelQuadDrag(),
-      onClick: () => this.revealActiveMark(),
+      onClick: (x, y) => this.clickActiveMark(x, y),
       onContext: (x, y) => {
         if (!this.activeId) return;
         if (this.activeKind === "mark") this.openMarkMenu(this.activeId, x, y);
@@ -1869,6 +1921,9 @@ export class App {
 
   // Applies a transform result to the active entity. A multi-span entity is
   // moved by the same delta; resize only ever targets the framed first span.
+  // The font size a textbox had when the current resize began; see transformSpan.
+  private textScaleBase: { id: string; origin: Span; weight: number } | null = null;
+
   private transformSpan(id: string | null, span: Span, origin: Span): void {
     const entity = this.entities.find((e) => e.id === id);
     if (!entity || !entity.spans[0]) return;
@@ -1883,6 +1938,18 @@ export class App {
       this.segLayer?.setData(this.entities);
       this.overlay?.repaint();
       return;
+    }
+    // A textbox resized from a corner (both sides change) scales its font with
+    // the box; a side handle only re-wraps. The font is scaled from its
+    // pre-drag size so live previews don't compound.
+    if (isMark(entity) && isText(entity)) {
+      if (this.textScaleBase?.id !== entity.id || this.textScaleBase.origin !== origin) {
+        this.textScaleBase = { id: entity.id, origin, weight: entity.weight ?? TEXT_WEIGHT };
+      }
+      const base = this.textScaleBase.weight;
+      const corner = span.w !== origin.w && span.h !== origin.h;
+      const k = corner ? Math.min(span.w / origin.w, span.h / origin.h) : 1;
+      entity.weight = Math.max(0.004, base * k);
     }
     entity.spans[0] = { ...entity.spans[0], ...span };
     // A moved stroke's points must follow its bounding box.
@@ -1903,10 +1970,16 @@ export class App {
 
   // Clicking the selected mark's frame body reveals it, matching a plain mark
   // click (reveal is the common action; the frame exists for geometry edits).
-  private revealActiveMark(): void {
+  // A selected textbox has nothing to reveal: clicking it again edits it, the
+  // usual click-to-select, click-again-to-type split.
+  private clickActiveMark(x: number, y: number): void {
     if (this.activeKind !== "mark" || !this.activeId) return;
     const mark = this.markById(this.activeId);
     if (!mark) return;
+    if (isText(mark)) {
+      this.openTextEditor(mark.id, null, x, y);
+      return;
+    }
     // View state only: reveal() does not persist.
     this.overlay?.reveal(mark.id, !this.overlay.isRevealed(mark.id));
   }
@@ -2221,6 +2294,19 @@ export class App {
         label: "Edit text…",
         onSelect: () => this.openTextEditor(id, null, clientX, clientY)
       });
+      const current = mark.weight ?? TEXT_WEIGHT;
+      const step = (k: number) => () => {
+        this.overlay?.setTextWeight(id, Math.max(0.004, current * k));
+      };
+      items.push({ label: "Bigger text", hint: "+20%", onSelect: step(1.2) });
+      items.push({ label: "Smaller text", hint: "−20%", onSelect: step(1 / 1.2) });
+      for (const [label, weight] of TEXT_SIZES) {
+        items.push({
+          label: `Size: ${label}`,
+          checked: Math.abs(current - weight) < 1e-6,
+          onSelect: () => this.overlay?.setTextWeight(id, weight)
+        });
+      }
     } else if (image) {
       const source = mark.image?.source;
       const note = source?.kind === "drawing" ? this.notes.find((n) => n.drawing === source.id) : undefined;
@@ -4446,12 +4532,7 @@ export class App {
       });
     });
     items.push("separator", { label: "Font size", disabled: true, onSelect: () => undefined });
-    const sizes: [string, number][] = [
-      ["Small", 0.014],
-      ["Medium", 0.022],
-      ["Large", 0.036]
-    ];
-    for (const [label, weight] of sizes) {
+    for (const [label, weight] of TEXT_SIZES) {
       items.push({
         label,
         checked: style.weight === weight,
