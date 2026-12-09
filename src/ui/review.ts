@@ -1,4 +1,4 @@
-import { hexToRgba, type Span } from "../store/schema";
+import { columnSlice, hexToRgba, type Span } from "../store/schema";
 import type { PageImage } from "../adapters/types";
 import { renderMarkdown } from "../notes/render";
 import { icon } from "./icons";
@@ -13,6 +13,8 @@ export interface ReviewItem {
   color: string;
   page: number;
   spans: Span[];
+  // Columns in force where the item sits (see columnSlice); absent = one.
+  columns?: number;
   // Reading position inside the section, 0-based.
   order: number;
   note?: string;
@@ -412,8 +414,11 @@ export class ReviewPanel {
       cy0 = Math.max(0, mid - MIN_CROP_H / 2);
       cy1 = Math.min(1, cy0 + MIN_CROP_H);
     }
-    const cx0 = Math.max(0, x0 - PAD_X);
-    const cx1 = Math.min(1, x1 + PAD_X);
+    // With columns set, show the whole column the mark sits in, so a crop of a
+    // two-column page never drags in the neighbouring column's text.
+    const col = item.columns && item.columns > 1 ? columnSlice(spans, item.columns) : null;
+    const cx0 = col ? col.x : Math.max(0, x0 - PAD_X);
+    const cx1 = col ? col.x + col.w : Math.min(1, x1 + PAD_X);
     return { page: item.page, x: cx0, y: cy0, w: cx1 - cx0, h: cy1 - cy0 };
   }
 

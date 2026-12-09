@@ -53,6 +53,10 @@ import {
   readingOrder,
   type ReadingPos,
   cardCrop,
+  COLUMNS_BOOK,
+  pageColumnKey,
+  resolveColumns,
+  type ColumnMap,
   DEFAULT_OCCLUSION_COLOR,
   DEFAULT_RULES,
   HIGHLIGHT_COLOR,
@@ -318,6 +322,8 @@ export class App {
   private notesPanel!: NotesPanel;
   private player!: Player;
   private reviewPanel!: ReviewPanel;
+  // Column layout the reader has set for the open document; empty = none.
+  private columns: ColumnMap = {};
 
   private vaults: VaultRecord[] = [];
   private vault: VaultRecord | null = null;
@@ -515,6 +521,11 @@ export class App {
       );
     }
     items.push(...this.noteMenuItems("page", PAGE_OWNER, e.clientX, e.clientY, "whole page"));
+    if (at && this.canSetColumns()) {
+      const section = this.sectionLocator()({ page: at.page, x: at.x, y: at.y, w: 0, h: 0 })?.id ?? null;
+      const inherited = this.columnsText(resolveColumns(this.columns, -1, section));
+      items.push("separator", ...this.columnMenuItems(pageColumnKey(at.page), inherited));
+    }
     openContextMenu({ title: "Page", items }, e.clientX, e.clientY);
   }
 
@@ -1765,6 +1776,7 @@ export class App {
     // its pins are read back out of `notes` (notePins) rather than handed in.
     this.entities = model.entities;
     this.notes = model.notes;
+    this.columns = { ...(model.columns ?? {}) };
     this.knownDrawings = this.liveDrawingIds();
     const overlay = new Overlay(view.surfaces, marks, {
       onChange: () => {
@@ -2213,7 +2225,7 @@ export class App {
     if (!entry) return;
     this.selectEntry(id, kind);
 
-    const items: ContextMenuEntry[] = [this.reviewMenuItem(id), "separator"];
+    const items: ContextMenuEntry[] = [this.reviewMenuItem(id), ...this.sectionColumnItems(id), "separator"];
     if (kind === "box") {
       const box = entry as Box;
       if (isFrame(box)) {
@@ -2252,6 +2264,65 @@ export class App {
     openContextMenu({ title: this.entryTitle(kind, entry), items }, clientX, clientY);
   }
 
+  // ---- Column layout ------------------------------------------------------
+
+  // The columns that apply at a span: page, then its section, then the book.
+  // Built once per batch. With nothing set it never touches the outline, so a
+  // document nobody configured pays nothing.
+  private columnResolver(): (span: Span | undefined) => number {
+    if (!Object.keys(this.columns).length) return () => 1;
+    const needsSection = Object.keys(this.columns).some((k) => k !== COLUMNS_BOOK && !k.startsWith("p:"));
+    const locate = needsSection ? this.sectionLocator() : null;
+    return (span) => {
+      if (!span) return 1;
+      const section = locate?.(span)?.id ?? null;
+      return resolveColumns(this.columns, span.page, section) ?? 1;
+    };
+  }
+
+  // `value` null clears the entry (inherit). Written straight to the sidecar,
+  // so the choice survives without waiting for another edit.
+  private setColumns(key: string, value: number | null): void {
+    const next = { ...this.columns };
+    if (value === null) delete next[key];
+    else next[key] = value;
+    this.columns = next;
+    if (this.store && this.view && this.currentPath) {
+      void this.store.saveColumns(this.currentPath, this.view.kind, next);
+    }
+  }
+
+  // Three radio-style entries for one scope. `inherited` names what "inherit"
+  // would resolve to, so the reader can see what clearing the entry does.
+  private columnMenuItems(key: string, inherited: string): ContextMenuEntry[] {
+    const current = this.columns[key];
+    return [
+      {
+        label: "Columns: inherit",
+        hint: inherited,
+        checked: current === undefined,
+        onSelect: () => this.setColumns(key, null)
+      },
+      { label: "Columns: single", checked: current === 1, onSelect: () => this.setColumns(key, 1) },
+      { label: "Columns: two", checked: current === 2, onSelect: () => this.setColumns(key, 2) }
+    ];
+  }
+
+  // The section's own entry, with what it would inherit from the book.
+  private sectionColumnItems(nodeId: string): ContextMenuEntry[] {
+    if (!this.canSetColumns()) return [];
+    return ["separator", ...this.columnMenuItems(nodeId, this.columnsText(this.columns[COLUMNS_BOOK]))];
+  }
+
+  private columnsText(n: number | undefined): string {
+    return n === undefined ? "full width" : n === 1 ? "single" : `${n} columns`;
+  }
+
+  // Only a paged document has columns to speak of.
+  private canSetColumns(): boolean {
+    return !!this.view?.getPageImages;
+  }
+
   // ---- Section review ---------------------------------------------------
 
   private reviewMenuItem(nodeId: string): ContextMenuEntry {
@@ -2272,6 +2343,12 @@ export class App {
         items: [
           { label: "Expand all", onSelect: () => this.outline.expandAll() },
           { label: "Collapse all", onSelect: () => this.outline.collapseAll() },
+          ...(this.canSetColumns()
+            ? [
+                "separator" as const,
+                ...this.columnMenuItems(COLUMNS_BOOK, "full width")
+              ]
+            : []),
           "separator",
           { label: "Auto-segment", hint: "find questions", onSelect: () => void this.runSegmentation() }
         ]
@@ -2324,6 +2401,7 @@ export class App {
       .filter(({ pos }) => compareReading(pos, start) >= 0 && (!end || compareReading(pos, end) < 0))
       .sort((a, b) => compareReading(a.pos, b.pos));
 
+    const columnsOf = this.columnResolver();
     const out: ReviewItem[] = [];
     const doneGroups = new Set<string>();
     for (const { m } of picked) {
@@ -2341,6 +2419,7 @@ export class App {
         color,
         page: m.spans[0].page,
         spans: members.flatMap((g) => g.spans),
+        columns: columnsOf(m.spans[0]),
         order: out.length,
         note: note?.body.trim() || undefined
       });
@@ -2413,7 +2492,7 @@ export class App {
       },
     ];
     // A heading highlight stands in the outline, so it can be reviewed like a box.
-    if (isHeading(mark)) items.unshift(this.reviewMenuItem(id), "separator");
+    if (isHeading(mark)) items.unshift(this.reviewMenuItem(id), ...this.sectionColumnItems(id), "separator");
     // A textbox and an image are content, not covers: they never hide anything,
     // so Reveal is meaningless and editing replaces the source instead.
     if (text) {
@@ -2852,6 +2931,7 @@ export class App {
       return pa - pb || (a.spans[0]?.y ?? 0) - (b.spans[0]?.y ?? 0);
     });
     const entities = this.allEntities();
+    const columnsOf = this.columnResolver();
     const items = cards.map((m) => {
       const frameId = this.liveFrameIdOf(m);
       const frame = frameId ? this.boxById(frameId) : undefined;
@@ -2859,7 +2939,7 @@ export class App {
         id: m.id,
         label: m.label.replace(/^#+\s*/, "") || "card",
         span: m.spans[0] ?? null,
-        crop: cardCrop(m, entities),
+        crop: cardCrop(m, entities, columnsOf(m.spans[0])),
         // The frame bounds the up/down context reveal, so it cannot grow into
         // the neighbouring column. Frame-less cards are unbounded (page edge).
         bounds: frame?.spans[0] ?? null,
@@ -3260,18 +3340,30 @@ export class App {
     }
     const loose = this.cards().filter((m) => !covered.has(m.id));
     if (!loose.length) return out;
-    const tree = buildOutlineTree(this.allEntities());
-    if (!tree.length) return out;
-
-    // Positions are reading order (page, column, y), the same order the outline
-    // is built in. Comparing raw page/y here would put a section's boundary in
-    // a different place than the outline's, on any two-column page.
-    const entities = this.allEntities();
-    const readAt = readingOrder(entities);
-    const posOf = (mark: Mark): ReadingPos => {
+    const locate = this.sectionLocator();
+    for (const mark of loose) {
       const span = mark.spans[0];
-      return span ? readAt(span) : { page: 0, slot: 0, col: 0, y: 0 };
-    };
+      const node = span ? locate(span) : null;
+      if (!node) continue;
+      const list = out.get(node.id);
+      if (list) list.push(mark);
+      else out.set(node.id, [mark]);
+    }
+    return out;
+  }
+
+  // Which outline section holds a span. Section bands run from a node's start to
+  // the next sibling's start and tile the document, so every span belongs to
+  // exactly one section — the deepest one that contains it.
+  //
+  // Positions are reading order (page, column, y), the same order the outline
+  // is built in. Comparing raw page/y here would put a section's boundary in
+  // a different place than the outline's, on any two-column page.
+  private sectionLocator(): (span: Span) => OutlineNode | null {
+    const entities = this.allEntities();
+    const tree = buildOutlineTree(entities);
+    if (!tree.length) return () => null;
+    const readAt = readingOrder(entities);
     const spanById = new Map<string, Span | undefined>();
     for (const e of entities) spanById.set(e.id, e.spans[0]);
     const startOf = (node: OutlineNode): ReadingPos | null => {
@@ -3300,14 +3392,7 @@ export class App {
       }
       return null;
     };
-    for (const mark of loose) {
-      const node = deepest(tree, null, posOf(mark));
-      if (!node) continue;
-      const list = out.get(node.id);
-      if (list) list.push(mark);
-      else out.set(node.id, [mark]);
-    }
-    return out;
+    return (span) => deepest(tree, null, readAt(span));
   }
 
   private deckCards(id: string): Mark[] {

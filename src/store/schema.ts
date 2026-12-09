@@ -276,6 +276,67 @@ export interface Sidecar {
   entities: Entity[];
   notes: Note[];
   rule?: SegmentRule;
+  // Column layout, only where the reader has set one (see resolveColumns).
+  columns?: ColumnMap;
+}
+
+// ---- Column layout -----------------------------------------------------------
+
+// How many equal columns a page is read in. Stored only where the reader chose
+// one: `book` for the whole document, `p:<page>` for a page, or an outline
+// node's id for the section it starts. An absent key means "inherit", so a
+// document nobody configured carries no layout data and behaves as before.
+export type ColumnMap = Record<string, number>;
+
+export const COLUMNS_BOOK = "book";
+export const MAX_COLUMNS = 4;
+
+export function pageColumnKey(page: number): string {
+  return `p:${page}`;
+}
+
+// The columns that apply to something on `page` inside `sectionId`: the closest
+// setting wins (page, then section, then book). Undefined = nothing set, i.e.
+// the full page width.
+export function resolveColumns(
+  map: ColumnMap | undefined,
+  page: number,
+  sectionId?: string | null
+): number | undefined {
+  if (!map) return undefined;
+  return map[pageColumnKey(page)] ?? (sectionId ? map[sectionId] : undefined) ?? map[COLUMNS_BOOK];
+}
+
+// Keeps only well-formed entries, so a hand-edited or newer file cannot feed a
+// nonsense column count into the crop maths.
+export function cleanColumns(raw: unknown): ColumnMap | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const out: ColumnMap = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_COLUMNS) {
+      out[key] = value;
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+// How far a mark may spill over a column edge and still count as inside it:
+// highlights hug the words, and a word at a column edge can overshoot a hair.
+const COLUMN_SLACK = 0.03;
+
+// The horizontal slice [x, x + w] a mark is read in: the column holding it, or
+// the whole page when there is one column or the mark straddles a gutter (a
+// heading, a wide figure).
+export function columnSlice(spans: Span[], columns: number): { x: number; w: number } {
+  if (columns <= 1 || !spans.length) return { x: 0, w: 1 };
+  const x0 = Math.min(...spans.map((s) => s.x));
+  const x1 = Math.max(...spans.map((s) => s.x + s.w));
+  const width = 1 / columns;
+  const col = Math.min(columns - 1, Math.max(0, Math.floor(((x0 + x1) / 2) / width)));
+  const lo = col * width;
+  const hi = lo + width;
+  if (x0 < lo - COLUMN_SLACK || x1 > hi + COLUMN_SLACK) return { x: 0, w: 1 };
+  return { x: lo, w: width };
 }
 
 export const DEFAULT_RULES: SegmentRule[] = [
@@ -696,12 +757,21 @@ export function band(mark: Mark, spans: Span[] = mark.spans): Span {
 // The single card-crop derivation. Outline, player and any inspector must call
 // this rather than re-deriving it. A grouped card spans the whole group, so one
 // card covers every line of a multi-line answer.
-export function cardCrop(mark: Mark, entities: Entity[]): Span {
+//
+// `columns` narrows only the fallback band to the column the mark sits in; a
+// context box or a frame is the reader's explicit choice and is never second-
+// guessed by a layout default.
+export function cardCrop(mark: Mark, entities: Entity[], columns = 1): Span {
   const marks = entities.filter(isMark);
   const members = groupMembers(marks, mark);
   const spans = members.length > 1 ? members.flatMap((m) => m.spans) : mark.spans;
   const contextId = mark.card?.context;
-  const base = contextId ? spanOf(entities, contextId) ?? band(mark, spans) : band(mark, spans);
+  const context = contextId ? spanOf(entities, contextId) : null;
+  let base = context ?? band(mark, spans);
+  if (!context && columns > 1) {
+    const slice = columnSlice(spans.filter((s) => s.page === base.page), columns);
+    base = { ...base, x: slice.x, w: slice.w };
+  }
   const frameId = mark.card?.frame;
   const frame = frameId ? spanOf(entities, frameId) : null;
   return frame ? intersect(base, frame) : base;
@@ -1330,6 +1400,7 @@ export function migrate(raw: unknown, doc: string, kind: Sidecar["kind"]): Sidec
     rule?: SegmentRule;
     deckId?: unknown;
     source?: unknown;
+    columns?: unknown;
   };
   const v = data.version;
   if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6) {
@@ -1359,6 +1430,7 @@ export function migrate(raw: unknown, doc: string, kind: Sidecar["kind"]): Sidec
     updatedAt: data.updatedAt ?? Date.now(),
     entities,
     notes: migrateNotes(data.notes),
-    rule: data.rule
+    rule: data.rule,
+    columns: cleanColumns(data.columns)
   };
 }

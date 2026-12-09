@@ -5,6 +5,7 @@ import {
   emptySidecar,
   migrate,
   type Entity,
+  type ColumnMap,
   type Note,
   type SegmentRule,
   type Sidecar
@@ -103,6 +104,12 @@ export class SidecarStore {
   async saveRule(docPath: string, kind: Sidecar["kind"], rule: SegmentRule): Promise<Sidecar> {
     const current = await this.load(docPath, kind);
     return this.write(docPath, { ...current, rule });
+  }
+
+  // An empty map drops the field, so a document with nothing set carries none.
+  async saveColumns(docPath: string, kind: Sidecar["kind"], columns: ColumnMap): Promise<Sidecar> {
+    const current = await this.load(docPath, kind);
+    return this.write(docPath, { ...current, columns: Object.keys(columns).length ? columns : undefined });
   }
 
   private async write(docPath: string, model: Omit<Sidecar, "version" | "updatedAt">): Promise<Sidecar> {
