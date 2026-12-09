@@ -72,6 +72,8 @@ import {
   isContainer,
   isFrame,
   isHeading,
+  isHighlight,
+  isOcclusion,
   isGrouped,
   isImage,
   isInk,
@@ -125,6 +127,7 @@ import { NotesPanel, type NoteRow } from "../ui/notesPanel";
 import { hideNotePreview, isNoteEditorOpen, openNoteEditor, showNotePreview } from "../ui/notePopover";
 import { Palette } from "../ui/palette";
 import { Player, type PlayerItem, type PlayerNote } from "../ui/player";
+import { ReviewPanel, type ReviewItem } from "../ui/review";
 import { SegmentDrawer, type DrawTool } from "../ui/segmentDraw";
 import { SegmentLayer } from "../ui/segmentLayer";
 import { scrollIntoContainer } from "../ui/scroll";
@@ -314,6 +317,7 @@ export class App {
   private outline!: Outline;
   private notesPanel!: NotesPanel;
   private player!: Player;
+  private reviewPanel!: ReviewPanel;
 
   private vaults: VaultRecord[] = [];
   private vault: VaultRecord | null = null;
@@ -628,7 +632,8 @@ export class App {
       onNote: (id, kind, x, y) => this.activateNote(kind, id, x, y),
       hasNote: (id) => this.hasNote(id),
       onNoteHover: (id, kind, x, y) => this.hoverNote(kind, id, x, y),
-      onNoteLeave: () => this.leaveNote()
+      onNoteLeave: () => this.leaveNote(),
+      onOutlineContext: (x, y) => this.openOutlineMenu(x, y)
     });
 
     this.player = new Player(
@@ -657,6 +662,15 @@ export class App {
         onSaveNote: (id, body) => this.saveNoteForPlayerItem(id, body)
       }
     );
+
+    const reviewRoot = document.createElement("div");
+    this.shell.root.appendChild(reviewRoot);
+    this.reviewPanel = new ReviewPanel(reviewRoot, {
+      loadPage: (page, scale) => this.loadPageImage(page, scale),
+      onJump: (id) => this.selectEntry(id, "mark"),
+      onOrder: (order) => void this.prefs.update({ reviewColorOrder: order }),
+      path: () => this.currentPath ?? ""
+    });
 
     this.notesPanel = new NotesPanel(this.shell.notes, {
       onFocus: (id) => this.focusNote(id),
@@ -2199,7 +2213,7 @@ export class App {
     if (!entry) return;
     this.selectEntry(id, kind);
 
-    const items: ContextMenuEntry[] = [];
+    const items: ContextMenuEntry[] = [this.reviewMenuItem(id), "separator"];
     if (kind === "box") {
       const box = entry as Box;
       if (isFrame(box)) {
@@ -2236,6 +2250,117 @@ export class App {
     });
 
     openContextMenu({ title: this.entryTitle(kind, entry), items }, clientX, clientY);
+  }
+
+  // ---- Section review ---------------------------------------------------
+
+  private reviewMenuItem(nodeId: string): ContextMenuEntry {
+    const n = this.reviewItems(nodeId).length;
+    return {
+      label: "Review highlights",
+      hint: n ? String(n) : "none yet",
+      disabled: n === 0,
+      onSelect: () => this.openReview(nodeId)
+    };
+  }
+
+  // Right-click on the outline's header or empty space.
+  private openOutlineMenu(x: number, y: number): void {
+    openContextMenu(
+      {
+        title: "Outline",
+        items: [
+          { label: "Expand all", onSelect: () => this.outline.expandAll() },
+          { label: "Collapse all", onSelect: () => this.outline.collapseAll() },
+          "separator",
+          { label: "Auto-segment", hint: "find questions", onSelect: () => void this.runSegmentation() }
+        ]
+      },
+      x,
+      y
+    );
+  }
+
+  // Every highlight and occlusion in an outline section, in reading order. The
+  // section is the band from the node's start to the next outline entry that is
+  // not inside it, so sub-headings are included and marks owned by no box still
+  // count. A reveal group is one item.
+  private reviewItems(nodeId: string): ReviewItem[] {
+    const entities = this.allEntities();
+    const tree = buildOutlineTree(entities);
+    const node = findNode(tree, nodeId);
+    if (!node) return [];
+
+    const flat: OutlineNode[] = [];
+    const walk = (nodes: OutlineNode[]): void => {
+      for (const n of nodes) {
+        flat.push(n);
+        walk(n.children);
+      }
+    };
+    walk(tree);
+    const inside = new Set<string>();
+    const mark = (n: OutlineNode): void => {
+      inside.add(n.id);
+      n.children.forEach(mark);
+    };
+    mark(node);
+
+    const readAt = readingOrder(entities);
+    const spanOf = new Map(entities.map((e) => [e.id, e.spans[0]] as const));
+    const posOfNode = (n: OutlineNode): ReadingPos | null => {
+      const span = spanOf.get(n.id);
+      return span ? readAt(span) : null;
+    };
+    const FIRST: ReadingPos = { page: -1, slot: -1, col: -1, y: -1 };
+    const start = tree[0]?.id === node.id ? FIRST : posOfNode(node);
+    if (!start) return [];
+    const after = flat.find((n, i) => i > flat.indexOf(node) && !inside.has(n.id));
+    const end = after ? posOfNode(after) : null;
+
+    const picked = this.marks()
+      .filter((m) => (isHighlight(m) || isOcclusion(m)) && !isInk(m) && m.spans[0])
+      .map((m) => ({ m, pos: readAt(m.spans[0]) }))
+      .filter(({ pos }) => compareReading(pos, start) >= 0 && (!end || compareReading(pos, end) < 0))
+      .sort((a, b) => compareReading(a.pos, b.pos));
+
+    const out: ReviewItem[] = [];
+    const doneGroups = new Set<string>();
+    for (const { m } of picked) {
+      if (m.groupId) {
+        if (doneGroups.has(m.groupId)) continue;
+        doneGroups.add(m.groupId);
+      }
+      const members = m.groupId ? groupMembers(this.marks(), m) : [m];
+      const kind = isHighlight(m) ? "highlight" : "occlusion";
+      const color = (m.color ?? (kind === "highlight" ? HIGHLIGHT_COLOR : DEFAULT_OCCLUSION_COLOR)).toLowerCase();
+      const note = this.notes.find((n) => n.target === m.id || (m.groupId && n.target === m.groupId));
+      out.push({
+        id: m.id,
+        kind,
+        color,
+        page: m.spans[0].page,
+        spans: members.flatMap((g) => g.spans),
+        order: out.length,
+        note: note?.body.trim() || undefined
+      });
+    }
+    return out;
+  }
+
+  private openReview(nodeId: string): void {
+    if (!this.view?.getPageImages) {
+      window.alert("Section review supports PDFs.");
+      return;
+    }
+    const items = this.reviewItems(nodeId);
+    if (!items.length) {
+      window.alert("No highlights or occlusions in this section yet.");
+      return;
+    }
+    const node = findNode(buildOutlineTree(this.allEntities()), nodeId);
+    const title = node ? parseLabel(node.label).text || "Section" : "Section";
+    this.reviewPanel.start(title, items, this.prefs.get().reviewColorOrder ?? []);
   }
 
   // Makes a highlight an outline entry. A highlight made from selected text is
@@ -2287,6 +2412,8 @@ export class App {
         onSelect: () => this.selectEntry(id, "mark")
       },
     ];
+    // A heading highlight stands in the outline, so it can be reviewed like a box.
+    if (isHeading(mark)) items.unshift(this.reviewMenuItem(id), "separator");
     // A textbox and an image are content, not covers: they never hide anything,
     // so Reveal is meaningless and editing replaces the source instead.
     if (text) {

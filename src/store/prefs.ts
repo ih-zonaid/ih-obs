@@ -44,6 +44,9 @@ export interface Prefs {
   // instead of carrying the other kind's hue along.
   lineOcclusionColor: string;
   lineHighlightColor: string;
+  // Section review's color priority, most important first. Empty = the built-in
+  // order (pink, yellow, ...). Global across documents: it is a reading habit.
+  reviewColorOrder: string[];
 }
 
 export type LineDefault = "none" | "occlusion" | "highlight";
@@ -84,7 +87,8 @@ const DEFAULTS: Prefs = {
   rightWidth: 0,
   lineDefault: "none",
   lineOcclusionColor: DEFAULT_OCCLUSION_COLOR,
-  lineHighlightColor: HIGHLIGHT_COLOR
+  lineHighlightColor: HIGHLIGHT_COLOR,
+  reviewColorOrder: []
 };
 
 export class PrefsStore {

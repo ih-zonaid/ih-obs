@@ -66,6 +66,8 @@ export interface OutlineHandlers {
   hasNote?(id: string): boolean;
   onNoteHover?(id: string, kind: "box" | "mark", x: number, y: number): void;
   onNoteLeave?(): void;
+  // Right-click on the outline itself (header or empty space, not a row).
+  onOutlineContext?(x: number, y: number): void;
 }
 
 // A scope row's play verb and its tooltip, derived from its role.
@@ -103,6 +105,24 @@ export class Outline {
     this.root = root;
     this.root.className = "outline";
     this.handlers = handlers;
+    // Rows stop propagation, so this only fires on the header and empty space.
+    // Without it the browser's own menu appears, which is what the page menus
+    // never intended to offer here.
+    this.root.addEventListener("contextmenu", (ev) => {
+      if (!this.handlers.onOutlineContext) return;
+      ev.preventDefault();
+      this.handlers.onOutlineContext(ev.clientX, ev.clientY);
+    });
+  }
+
+  expandAll(): void {
+    this.collapsed.clear();
+    this.render(this.entities);
+  }
+
+  collapseAll(): void {
+    for (const id of this.rows.keys()) this.collapsed.add(id);
+    this.render(this.entities);
   }
 
   // Inspect mode overlays a per-entry mark count so under-attached entries stand
@@ -155,14 +175,8 @@ export class Outline {
       hint.title = doc;
       row.appendChild(hint);
     }
-    const expand = this.btn("expand", "expand all", () => {
-      this.collapsed.clear();
-      this.render(this.entities);
-    });
-    const collapse = this.btn("collapse", "collapse all", () => {
-      for (const id of this.rows.keys()) this.collapsed.add(id);
-      this.render(this.entities);
-    });
+    const expand = this.btn("expand", "expand all", () => this.expandAll());
+    const collapse = this.btn("collapse", "collapse all", () => this.collapseAll());
     const fold = document.createElement("div");
     fold.className = "outline-actions outline-fold";
     fold.append(expand, collapse);
