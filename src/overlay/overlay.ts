@@ -286,8 +286,8 @@ export class Overlay {
   // (hoverMove) is the honest cue, which is why it is kept.
   private updateCursor(): void {
     // A crosshair means "a mark tool is armed". Occlude and highlight draw a
-    // free rectangle, so without it the `o` / `h` shortcuts would be invisible
-    // until the first drag.
+    // free rectangle, so without it an armed tool would be invisible until the
+    // first drag.
     if (
       this.mode === "ink" ||
       this.mode === "text" ||

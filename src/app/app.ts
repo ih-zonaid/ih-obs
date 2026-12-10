@@ -740,7 +740,7 @@ export class App {
       this.closeDrawers();
     });
 
-    // Mark-tool shortcuts (o / h). Capture phase, like the tab keys, so no
+    // Line-tool shortcuts (h / o / g / l). Capture phase, like the tab keys, so no
     // tool-specific handler claims the letter first.
     window.addEventListener("keydown", (e) => this.toolKey(e), true);
 
@@ -1598,25 +1598,31 @@ export class App {
     });
   }
 
-  // o / g arm the occlusion tool, h the highlight tool; pressing the armed
-  // one again disarms it. Routed through the toolbar, so the button's active
-  // state, the overlay mode and interactivity all change through their one
-  // write path. Never steal the letter from a text field, a modal, or the player.
+  // Line-tool shortcuts. h arms the line tool with highlight as its swipe
+  // kind, o / g with occlusion; they only ever arm, never disarm. l alone
+  // toggles the line tool, keeping whichever kind is set. The kind goes through setLineDefault, the same setting
+  // as the line tool's right-click menu, so the menu and a later l agree.
+  // The mode goes through the toolbar, so the button's active state, the
+  // overlay mode and interactivity change through their one write path.
+  // Never steal the letter from a text field, a modal, or the player.
   private toolKey(e: KeyboardEvent): void {
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.isComposing) return;
-    const mode = e.key === "o" || e.key === "O" || e.key === "g" || e.key === "G"
-      ? "occlude"
-      : e.key === "h" || e.key === "H"
-        ? "highlight"
-        : null;
-    if (!mode) return;
+    const key = e.key.toLowerCase();
+    const kind: MarkKind | null =
+      key === "o" || key === "g" ? "occlusion" : key === "h" ? "highlight" : null;
+    if (!kind && key !== "l") return;
     if (!this.overlay || this.player?.isOpen() || this.palette.isOpen()) return;
     if (isDrawingEditorOpen() || isNoteEditorOpen() || isRatingPopoverOpen()) return;
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
     e.preventDefault();
     e.stopPropagation();
-    this.toolbar.setMode(mode);
+    if (!kind) {
+      this.toolbar.setMode("line");
+      return;
+    }
+    if (this.lineDefault !== kind) void this.setLineDefault(kind, false);
+    if (this.mode !== "line") this.toolbar.setMode("line");
   }
 
   // Escape's meaning while drawing: drop an armed mark tool. Returns whether it
