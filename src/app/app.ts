@@ -627,9 +627,9 @@ export class App {
     this.outline = new Outline(this.shell.outline, {
       onSelect: (id, kind) => this.selectEntry(id, kind),
       onLabel: (id, label) => void this.setLabel(id, label),
-      // A heading highlight is a mark, so its row opens the mark menu.
-      onContext: (id, x, y) =>
-        this.markById(id) ? this.openMarkMenu(id, x, y) : this.openEntryMenu(id, "box", x, y),
+      // Each row kind gets its own outline menu: section actions, never the
+      // page-editing menu of the mark or box behind it.
+      onContext: (id, x, y) => this.openOutlineRowMenu(id, x, y),
       onTool: (tool) => this.setDrawTool(tool),
       onAutoSegment: () => void this.runSegmentation(),
       onSplitApply: () => void this.applySplit(),
@@ -2338,6 +2338,58 @@ export class App {
       hint: n ? String(n) : "none yet",
       disabled: n === 0,
       onSelect: () => this.openReview(nodeId)
+    };
+  }
+
+  // Right-click on an outline row. A heading row is a highlight underneath,
+  // but its page menu (reveal, recolor, convert, make card, delete) is about
+  // the mark, not the section, so it gets a section menu with one way back to
+  // the full page menu.
+  private openOutlineRowMenu(id: string, x: number, y: number): void {
+    if (looseNodeId(id) !== null) {
+      this.openLooseRowMenu(id, x, y);
+      return;
+    }
+    const mark = this.markById(id);
+    if (mark) this.openHeadingMenu(mark, x, y);
+    else this.openEntryMenu(id, "box", x, y);
+  }
+
+  private openHeadingMenu(mark: Mark, x: number, y: number): void {
+    const id = mark.id;
+    this.selectEntry(id, "mark");
+    const items: ContextMenuEntry[] = [
+      this.reviewMenuItem(id),
+      this.studyMenuItem(id),
+      ...this.sectionColumnItems(id),
+      "separator",
+      { label: "Rename", hint: "# for level", onSelect: () => this.editHeadingTitle(id) },
+      ...this.noteMenuItems("mark", id, x, y),
+      "separator",
+      {
+        label: "Edit highlight on page…",
+        hint: "full menu",
+        onSelect: () => this.openMarkMenu(id, x, y)
+      },
+      { label: "Remove from outline", onSelect: () => this.overlay?.setHeading(id, null) }
+    ];
+    const title = mark.label.replace(/^#+\s*/, "").trim() || "heading";
+    const page = mark.spans[0]?.page ?? 0;
+    openContextMenu({ title: `${title} · p${page + 1}`, items }, x, y);
+  }
+
+  // The "Ungrouped" row under a section: loose cards, nothing to edit.
+  private openLooseRowMenu(id: string, x: number, y: number): void {
+    openContextMenu({ title: "Ungrouped cards", items: [this.studyMenuItem(id)] }, x, y);
+  }
+
+  private studyMenuItem(id: string): ContextMenuEntry {
+    const n = this.deckCards(id).length;
+    return {
+      label: "Study cards",
+      hint: n ? String(n) : "none yet",
+      disabled: n === 0,
+      onSelect: () => this.playDeck(id)
     };
   }
 
