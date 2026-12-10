@@ -121,8 +121,73 @@ export class Outline {
   }
 
   collapseAll(): void {
-    for (const id of this.rows.keys()) this.collapsed.add(id);
+    this.collapseWhere(() => true);
+  }
+
+  // Parents that currently show their children, with their depth.
+  private openParents(nodes: OutlineNode[], out: OutlineNode[] = []): OutlineNode[] {
+    for (const n of nodes) {
+      if (!n.children.length || this.collapsed.has(n.id)) continue;
+      out.push(n);
+      this.openParents(n.children, out);
+    }
+    return out;
+  }
+
+  // Collapsed parents that are themselves visible (no collapsed ancestor).
+  private foldedFront(nodes: OutlineNode[], out: OutlineNode[] = []): OutlineNode[] {
+    for (const n of nodes) {
+      if (!n.children.length) continue;
+      if (this.collapsed.has(n.id)) out.push(n);
+      else this.foldedFront(n.children, out);
+    }
+    return out;
+  }
+
+  private collapseWhere(pick: (n: OutlineNode) => boolean): void {
+    for (const n of this.openParents(buildOutlineTree(this.entities))) {
+      if (pick(n)) this.collapsed.add(n.id);
+    }
+    this.refresh();
+  }
+
+  // One level at a time: fold the deepest open level, or unfold the shallowest
+  // folded one. Shift-click on the header buttons goes all the way.
+  collapseStep(): void {
+    const open = this.openParents(buildOutlineTree(this.entities));
+    if (!open.length) return;
+    const deepest = Math.max(...open.map((n) => n.depth));
+    this.collapseWhere((n) => n.depth === deepest);
+  }
+
+  expandStep(): void {
+    const front = this.foldedFront(buildOutlineTree(this.entities));
+    if (!front.length) return;
+    const shallowest = Math.min(...front.map((n) => n.depth));
+    for (const n of front) if (n.depth === shallowest) this.collapsed.delete(n.id);
+    this.refresh();
+  }
+
+  private setSubtree(node: OutlineNode, fold: boolean): void {
+    const walk = (n: OutlineNode): void => {
+      if (n.children.length) {
+        if (fold) this.collapsed.add(n.id);
+        else this.collapsed.delete(n.id);
+      }
+      n.children.forEach(walk);
+    };
+    walk(node);
+    this.refresh();
+  }
+
+  private refresh(): void {
+    const scroll = this.root.scrollTop;
     this.render(this.entities);
+    this.root.scrollTop = scroll;
+  }
+
+  private descendants(node: OutlineNode): number {
+    return this.countNodes(node.children);
   }
 
   // Inspect mode overlays a per-entry mark count so under-attached entries stand
@@ -175,8 +240,12 @@ export class Outline {
       hint.title = doc;
       row.appendChild(hint);
     }
-    const expand = this.btn("expand", "expand all", () => this.expandAll());
-    const collapse = this.btn("collapse", "collapse all", () => this.collapseAll());
+    const expand = this.btn("expand", "expand one level · shift: expand all", (ev) =>
+      ev.shiftKey ? this.expandAll() : this.expandStep()
+    );
+    const collapse = this.btn("collapse", "collapse one level · shift: collapse all", (ev) =>
+      ev.shiftKey ? this.collapseAll() : this.collapseStep()
+    );
     const fold = document.createElement("div");
     fold.className = "outline-actions outline-fold";
     fold.append(expand, collapse);
@@ -354,10 +423,11 @@ export class Outline {
     chevron.className = "outline-chevron";
     if (node.children.length) {
       chevron.textContent = this.collapsed.has(node.id) ? "▸" : "▾";
-      chevron.title = this.collapsed.has(node.id) ? "expand" : "collapse";
+      chevron.title = (this.collapsed.has(node.id) ? "expand" : "collapse") + " · alt-click: whole subtree";
       chevron.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        this.toggleCollapse(node.id);
+        if (ev.altKey) this.setSubtree(node, !this.collapsed.has(node.id));
+        else this.toggleCollapse(node.id);
       });
     } else {
       chevron.classList.add("empty");
@@ -391,6 +461,18 @@ export class Outline {
       this.beginEdit(node.id);
     });
     row.appendChild(name);
+
+    if (node.children.length && this.collapsed.has(node.id)) {
+      const hidden = document.createElement("span");
+      hidden.className = "outline-hidden";
+      hidden.textContent = `+${this.descendants(node)}`;
+      hidden.title = `${this.descendants(node)} hidden inside · click to expand`;
+      hidden.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.toggleCollapse(node.id);
+      });
+      row.appendChild(hidden);
+    }
 
     if (this.showCounts && !isMarker && !isHeadingMark) {
       const n = this.counts.get(node.id) ?? 0;
@@ -576,7 +658,7 @@ export class Outline {
     });
   }
 
-  private btn(kind: string, title: string, onClick: () => void): HTMLButtonElement {
+  private btn(kind: string, title: string, onClick: (ev: MouseEvent) => void): HTMLButtonElement {
     const b = document.createElement("button");
     b.className = "tb-btn outline-btn";
     b.dataset.action = kind;
@@ -586,7 +668,7 @@ export class Outline {
     b.type = "button";
     b.title = title;
     b.setAttribute("aria-label", title);
-    b.addEventListener("click", onClick);
+    b.addEventListener("click", (ev) => onClick(ev));
     return b;
   }
 

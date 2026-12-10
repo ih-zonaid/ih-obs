@@ -283,6 +283,8 @@ that orders the document (the outline, the section a loose card falls in,
 - Frames never parent a marker (markers stay flat in reading order), but they do
   nest under a heading drawn inside them, else the nearest preceding heading, so
   each frame sits in its own section.
+- Collapsing: chevron toggles a row (alt-click: whole subtree), a collapsed row
+  shows `+N` hidden entries, header buttons fold/unfold one level (shift: all).
 - **Highlights as outline entries**: a highlight tagged `"heading"` (`isHeading`)
   is an outline row (`OutlineNode.kind === "mark"`) titled by `mark.label`, with
   `#` levels as on a box. Made from the selection menu (**Highlight as outline
