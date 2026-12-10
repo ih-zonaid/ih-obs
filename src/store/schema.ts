@@ -1073,10 +1073,28 @@ export function buildOutlineTree(entities: Entity[]): OutlineNode[] {
 
   const stack: OutlineRaw[] = [];
   for (const it of items) {
-    // A frame is page structure (a crop mask), not content under a heading. With
-    // columns it would also be wrong: the right column's frame follows the left
-    // column's last heading in reading order and would fold under it.
-    if (it.tags.includes(TAGS.frame)) continue;
+    // A frame is content of the section it sits in: it attaches under the nearest
+    // open heading in reading order (it never opens a level itself, level is 0).
+    // On columns the right column's frame follows the left column's last heading,
+    // which is right: the section runs on into the next column.
+    // A frame's top edge usually sits above the heading drawn inside it, so reading
+    // order would file it under the previous section. A heading inside the frame
+    // wins: the frame belongs to that section.
+    if (it.tags.includes(TAGS.frame) && it.box && !parentOf.has(it.id)) {
+      const fb = it.box;
+      const inside = items.find(
+        (h) =>
+          h.level > 0 &&
+          h.box &&
+          !h.tags.includes(TAGS.frame) &&
+          h.box.page === fb.page &&
+          h.box.y0 >= fb.y0 - EPS &&
+          h.box.y1 <= fb.y1 + EPS &&
+          h.box.x0 >= fb.x0 - EPS &&
+          h.box.x1 <= fb.x1 + EPS
+      );
+      if (inside) parentOf.set(it.id, inside.id);
+    }
     if (!parentOf.has(it.id)) {
       if (it.level > 0) {
         while (stack.length && stack[stack.length - 1].level >= it.level) stack.pop();

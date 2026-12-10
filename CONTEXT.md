@@ -280,8 +280,9 @@ that orders the document (the outline, the section a loose card falls in,
 - A marker placed **inside a frame** spans that frame's width only (`anchorOf`'s
   `column`), so reading order knows which column it belongs to. Outside every
   frame it stays full width.
-- Frames never parent a marker and never nest under a heading: they are crop
-  masks, so markers stay flat in reading order.
+- Frames never parent a marker (markers stay flat in reading order), but they do
+  nest under a heading drawn inside them, else the nearest preceding heading, so
+  each frame sits in its own section.
 - **Highlights as outline entries**: a highlight tagged `"heading"` (`isHeading`)
   is an outline row (`OutlineNode.kind === "mark"`) titled by `mark.label`, with
   `#` levels as on a box. Made from the selection menu (**Highlight as outline
