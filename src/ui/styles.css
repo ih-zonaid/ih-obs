@@ -335,6 +335,7 @@ body.resizing .resize-handle::before { background: var(--accent); }
 body.resizing { cursor: col-resize; user-select: none; }
 
 .rail {
+  position: relative; /* anchors the review sheet */
   grid-column: 5;
   min-width: 0;
   display: flex;
@@ -1605,24 +1606,59 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* A quad frame's outline is the skew polygon drawn by the seg layer, so the
    transform chrome contributes only the four corner handles. */
 .transform-frame.quad { outline: none; }
+/* Handles stay out of the way of the text: a selected mark shows only its
+   outline, and the handles fade in while the pointer is over it (or a drag is
+   running). Only the corners are drawn. The side handles are invisible strips
+   along each edge that still resize, with the cursor as the cue. A skewed quad
+   moves each side separately, so there all eight are drawn squares. */
 .transform-handle {
   position: absolute;
-  width: 9px;
-  height: 9px;
-  margin: -5px 0 0 -5px;
+  width: 7px;
+  height: 7px;
+  margin: -4px 0 0 -4px;
   background: var(--bg, #fff);
   border: 1.5px solid var(--hl);
   border-radius: 2px;
   pointer-events: auto;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.12s ease;
 }
+.transform-frame:hover .transform-handle,
+.transform-frame.dragging .transform-handle { opacity: 1; }
 .transform-handle[data-h="nw"] { left: 0; top: 0; cursor: nwse-resize; }
-.transform-handle[data-h="n"] { left: 50%; top: 0; cursor: ns-resize; }
 .transform-handle[data-h="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
-.transform-handle[data-h="e"] { left: 100%; top: 50%; cursor: ew-resize; }
 .transform-handle[data-h="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
-.transform-handle[data-h="s"] { left: 50%; top: 100%; cursor: ns-resize; }
 .transform-handle[data-h="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
-.transform-handle[data-h="w"] { left: 0; top: 50%; cursor: ew-resize; }
+.transform-frame:not(.quad) .transform-handle:is([data-h="n"], [data-h="s"], [data-h="e"], [data-h="w"]) {
+  opacity: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  z-index: 0;
+}
+.transform-frame:not(.quad) .transform-handle:is([data-h="n"], [data-h="s"]) {
+  left: 0; width: 100%; height: 6px; cursor: ns-resize;
+}
+.transform-frame:not(.quad) .transform-handle[data-h="n"] { top: -3px; }
+.transform-frame:not(.quad) .transform-handle[data-h="s"] { top: calc(100% - 3px); }
+.transform-frame:not(.quad) .transform-handle:is([data-h="e"], [data-h="w"]) {
+  top: 0; height: 100%; width: 6px; cursor: ew-resize;
+}
+.transform-frame:not(.quad) .transform-handle[data-h="w"] { left: -3px; }
+.transform-frame:not(.quad) .transform-handle[data-h="e"] { left: calc(100% - 3px); }
+/* A quad places its handles inline (left/top in px); these are its cursors. */
+.transform-frame.quad .transform-handle[data-h="n"],
+.transform-frame.quad .transform-handle[data-h="s"] { cursor: ns-resize; }
+.transform-frame.quad .transform-handle[data-h="e"],
+.transform-frame.quad .transform-handle[data-h="w"] { cursor: ew-resize; }
+/* No hover on touch: the corners stay up, a little larger for a finger. */
+@media (hover: none) {
+  /* The edge strips keep their own size and stay invisible (they out-rank
+     this rule); only the drawn handles grow. */
+  .transform-handle { opacity: 1; width: 11px; height: 11px; margin: -6px 0 0 -6px; }
+}
 
 .ctx-menu {
   position: fixed;
@@ -2321,29 +2357,22 @@ body.resizing { cursor: col-resize; user-select: none; }
 .signin-btn:disabled { opacity: 0.6; cursor: default; }
 
 /* ---- Section review ------------------------------------------------------ */
-.review-root { position: absolute; inset: 0; z-index: 61; display: grid; place-items: center; padding: 24px; }
-.review-root.hidden { display: none; }
-.review-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.55); }
-.review {
-  position: relative;
-  width: min(760px, 94vw);
-  height: min(820px, 90vh);
-  height: min(820px, 90dvh);
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
+/* Section review: a sheet over the whole right sidebar, at its own width. The
+   outline / notes underneath keep their state. */
+.review-root {
+  position: absolute; inset: 0; z-index: 5;
+  display: flex; background: var(--bg-2);
 }
-.review-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.review-root.hidden { display: none; }
+.review { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.review-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px 6px 4px; border-bottom: 1px solid var(--border); }
+.review-back { display: inline-flex; align-items: center; padding: 4px; border: 0; border-radius: 6px; background: none; color: var(--fg-dim); cursor: pointer; }
+.review-back:hover { color: var(--fg); background: var(--bg-3); }
 .review-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-count { font-size: 11.5px; color: var(--fg-dim); }
-.review-close { padding: 3px 7px; }
 .review-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 8px 12px; border-bottom: 1px solid var(--border);
+  padding: 8px 10px; border-bottom: 1px solid var(--border);
 }
 .review-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .review-chip {
@@ -2358,13 +2387,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 .review-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
 .review-seg button { border: 0; border-radius: 0; padding: 3px 9px; font-size: 11.5px; background: transparent; color: var(--fg-dim); cursor: pointer; }
 .review-seg button.on { background: var(--accent); color: #0b0d10; }
-.review-list { flex: 1; min-height: 0; overflow: auto; padding: 12px; background: var(--bg); display: flex; flex-direction: column; gap: 12px; }
+.review-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px; background: var(--bg); display: flex; flex-direction: column; gap: 12px; }
 .review-tier { display: flex; align-items: center; gap: 4px; font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-dim); margin-top: 6px; }
 .review-tier:first-child { margin-top: 0; }
 .review-card {
   flex: 0 0 auto;
   border: 1px solid var(--border); border-left: 4px solid var(--review-color, var(--accent));
-  border-radius: 8px; background: var(--bg-2); padding: 8px 10px; cursor: pointer; outline: none;
+  border-radius: 8px; background: var(--bg-2); padding: 6px 8px; cursor: pointer; outline: none;
 }
 .review-card:hover, .review-card.focused { border-color: var(--review-color, var(--accent)); }
 .review-card.focused { box-shadow: 0 0 0 2px color-mix(in srgb, var(--review-color, var(--accent)) 35%, transparent); }

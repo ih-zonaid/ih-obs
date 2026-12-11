@@ -389,6 +389,10 @@ export class App {
   private railOpen = false;
   private railTab: RailTab = "outline";
   private leftCollapsed = false;
+  // What the review sheet covered when it opened, put back by its Back button.
+  // Null while no review is open, or once the reader has moved on (picked a
+  // tab, collapsed the sidebar), so Back never undoes their own choice.
+  private reviewReturn: { railOpen: boolean } | null = null;
   private leftTab: LeftTab = "files";
   // Remembered sidebar widths in px (0 = CSS default). Loaded per vault and
   // written back on drag end, so a chosen layout survives a restart.
@@ -674,11 +678,14 @@ export class App {
       }
     );
 
+    // Section review is a sheet over the right sidebar: it covers the outline
+    // or notes (which keep their state underneath) and Back uncovers them.
     const reviewRoot = document.createElement("div");
-    this.shell.root.appendChild(reviewRoot);
+    this.shell.rail.appendChild(reviewRoot);
     this.reviewPanel = new ReviewPanel(reviewRoot, {
       loadPage: (page, scale) => this.loadPageImage(page, scale),
-      onJump: (id) => this.selectEntry(id, "mark"),
+      onJump: (id) => this.reviewJump(id),
+      onBack: () => this.restoreFromReview(),
       onOrder: (order) => void this.prefs.update({ reviewColorOrder: order }),
       path: () => this.currentPath ?? ""
     });
@@ -2127,6 +2134,7 @@ export class App {
       b.title = `show the ${label.toLowerCase()} panel`;
       b.setAttribute("aria-label", b.title);
       b.addEventListener("click", () => {
+        this.dismissReview();
         this.railTab = kind;
         this.railOpen = true;
         this.updateRailVisibility();
@@ -2144,6 +2152,7 @@ export class App {
     close.title = "collapse panel";
     close.setAttribute("aria-label", "collapse panel");
     close.addEventListener("click", () => {
+      this.dismissReview();
       this.railOpen = false;
       this.updateRailVisibility();
       void this.prefs.update({ railOpen: false, railConfigured: true });
@@ -2153,6 +2162,8 @@ export class App {
 
   private toggleRail(kind: "outline" | "notes"): void {
     if (!this.view) return;
+    // Asking for a tab by name means leaving the review.
+    this.dismissReview();
     if (this.railOpen && this.railTab === kind) {
       this.railOpen = false;
     } else {
@@ -2174,6 +2185,9 @@ export class App {
   private toggleRailPanel(): void {
     if (!this.view) return;
     const outlineSupported = this.view.kind === "pdf" || this.view.kind === "image";
+    // Closing the sidebar on desktop ends the review. On mobile the drawer only
+    // slides away (as after a jump), so reopening it finds the review again.
+    if (this.railOpen && !this.isMobile()) this.dismissReview();
     if (this.railOpen) {
       this.railOpen = false;
     } else {
@@ -2497,7 +2511,47 @@ export class App {
     }
     const node = findNode(buildOutlineTree(this.allEntities()), nodeId);
     const title = node ? parseLabel(node.label).text || "Section" : "Section";
+    // Opening a second review swaps the content; the first opening's return
+    // state is kept, so one Back still gets all the way out.
+    if (!this.reviewPanel.isOpen() || !this.reviewReturn) {
+      this.reviewReturn = { railOpen: this.railOpen };
+    }
     this.reviewPanel.start(title, items, this.prefs.get().reviewColorOrder ?? []);
+    // Not persisted: Back closes the sidebar again if it was closed.
+    if (!this.railOpen) {
+      this.railOpen = true;
+      this.updateRailVisibility();
+    }
+  }
+
+  // A review card was clicked or stepped to. On mobile the drawer would hide
+  // the page, so it slides away; the review is still there when it reopens.
+  private reviewJump(id: string): void {
+    this.selectEntry(id, "mark");
+    if (this.isMobile() && this.railOpen) {
+      this.railOpen = false;
+      this.updateRailVisibility();
+    }
+  }
+
+  private restoreFromReview(): void {
+    const back = this.reviewReturn;
+    this.reviewReturn = null;
+    if (!back || back.railOpen === this.railOpen) return;
+    this.railOpen = back.railOpen;
+    this.updateRailVisibility();
+  }
+
+  private isMobile(): boolean {
+    return this.shell.root.classList.contains("is-mobile");
+  }
+
+  // The reader moved on from the review themselves (picked a rail tab, closed
+  // the sidebar): close it and keep their choice instead of restoring.
+  private dismissReview(): void {
+    if (!this.reviewPanel?.isOpen()) return;
+    this.reviewReturn = null;
+    this.reviewPanel.close();
   }
 
   // Makes a highlight an outline entry. A highlight made from selected text is
@@ -2512,6 +2566,8 @@ export class App {
   }
 
   private editHeadingTitle(id: string): void {
+    // The title is typed in the outline row, which the review would cover.
+    this.dismissReview();
     this.selectEntry(id, "mark");
     if (!this.railOpen || this.railTab !== "outline") {
       this.railOpen = true;
@@ -5227,6 +5283,9 @@ export class App {
     // Flushes a pending drawing against the document it belongs to before the
     // notes below are swapped out.
     void closeDrawingEditor();
+    // Its crops belong to the outgoing document. Back's restore applies too:
+    // the sidebar goes back to how it was before the review.
+    if (this.reviewPanel?.isOpen()) this.reviewPanel.back();
     this.loading = false;
     this.loadSeq++;
     this.loadAbort?.abort();

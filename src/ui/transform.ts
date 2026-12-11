@@ -180,7 +180,11 @@ export class Transform {
     if (!layer || layer.classList.contains("hidden")) return;
     const { w, h } = this.size(target.span.page);
     const frame = document.createElement("div");
-    frame.className = "transform-frame" + (target.skew ? " quad" : "");
+    // The handles show on hover only (see styles.css); a drag repaints the
+    // frame under a captured pointer that no longer hovers it, so the class
+    // keeps them up until release.
+    frame.className =
+      "transform-frame" + (target.skew ? " quad" : "") + (this.drag?.moved ? " dragging" : "");
     frame.dataset.axis = target.axis ?? "both";
     frame.style.left = `${target.span.x * w}px`;
     frame.style.top = `${target.span.y * h}px`;

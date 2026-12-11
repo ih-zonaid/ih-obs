@@ -22,9 +22,12 @@ export interface ReviewItem {
 
 export interface ReviewSource {
   loadPage(page: number, scale: number): Promise<PageImage | null>;
-  // The item was clicked: the caller closes nothing, the panel does that itself
-  // and then asks the app to bring the mark into view.
+  // The item was clicked (or stepped to): bring the mark into view. The panel
+  // stays open, so the reader can walk the list while the page follows.
   onJump(id: string): void;
+  // The panel closed from its own Back button or Escape, so the app can put
+  // back whatever the panel was covering.
+  onBack?(): void;
   // The color priority changed (most important first), to persist.
   onOrder(order: string[]): void;
   // Vault path of the open document, so a note's [[links]] resolve.
@@ -121,6 +124,14 @@ export class ReviewPanel {
     this.paintList();
   }
 
+  // Back: close and let the app restore what was underneath.
+  back(): void {
+    if (!this.open) return;
+    this.close();
+    this.source.onBack?.();
+  }
+
+  // Close without the app's restore, for when the app itself moves on.
   close(): void {
     if (!this.open) return;
     this.open = false;
@@ -137,29 +148,26 @@ export class ReviewPanel {
 
   private build(): void {
     this.root.innerHTML = "";
-    const backdrop = document.createElement("div");
-    backdrop.className = "review-backdrop";
-    backdrop.addEventListener("click", () => this.close());
-
     const panel = document.createElement("div");
     panel.className = "review";
-    panel.setAttribute("role", "dialog");
+    panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", "Review section");
 
     const head = document.createElement("div");
     head.className = "review-head";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "review-back";
+    back.title = "Back (Esc)";
+    back.setAttribute("aria-label", "Back");
+    back.appendChild(icon("chevron-left", 16));
+    back.addEventListener("click", () => this.back());
     const title = document.createElement("div");
     title.className = "review-title";
     title.textContent = this.title || "Section";
     this.countEl = document.createElement("div");
     this.countEl.className = "review-count";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.className = "review-close";
-    close.title = "Close (Esc)";
-    close.appendChild(icon("x", 14));
-    close.addEventListener("click", () => this.close());
-    head.append(title, this.countEl, close);
+    head.append(back, title, this.countEl);
 
     const bar = document.createElement("div");
     bar.className = "review-bar";
@@ -196,7 +204,7 @@ export class ReviewPanel {
     this.listEl.className = "review-list";
 
     panel.append(head, bar, this.listEl);
-    this.root.append(backdrop, panel);
+    this.root.append(panel);
   }
 
   private segmented<T extends string>(
@@ -386,7 +394,10 @@ export class ReviewPanel {
       el.appendChild(note);
     }
 
-    el.addEventListener("click", () => this.jump(item));
+    el.addEventListener("click", () => {
+      this.setFocus(index, false);
+      this.jump(item);
+    });
     el.addEventListener("focus", () => {
       this.focus = index;
     });
@@ -395,7 +406,6 @@ export class ReviewPanel {
   }
 
   private jump(item: ReviewItem): void {
-    this.close();
     this.source.onJump(item.id);
   }
 
@@ -505,24 +515,32 @@ export class ReviewPanel {
     if (!cards.length) return;
     this.focus = Math.max(0, Math.min(cards.length - 1, index));
     cards.forEach((c, i) => c.classList.toggle("focused", i === this.focus));
-    if (scroll) cards[this.focus].scrollIntoView({ block: "nearest" });
+    if (scroll) {
+      cards[this.focus].scrollIntoView({ block: "nearest" });
+      cards[this.focus].focus({ preventScroll: true });
+    }
   }
 
+  // The panel sits beside the page, not over it, so it only takes keys while
+  // focus is inside it (a clicked card keeps focus). Elsewhere the arrows and
+  // Escape keep their usual meaning on the page.
   private key(e: KeyboardEvent): void {
-    if (!this.open) return;
+    if (!this.open || !this.root.contains(document.activeElement)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      this.close();
+      this.back();
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "ArrowDown" || e.key === "j") {
+    const step = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
+    if (step) {
+      // Stepping moves the page along, so the list can be walked from the keys.
       e.preventDefault();
-      this.setFocus(this.focus + 1, true);
-    } else if (e.key === "ArrowUp" || e.key === "k") {
-      e.preventDefault();
-      this.setFocus(this.focus - 1, true);
+      e.stopPropagation();
+      this.setFocus(this.focus + step, true);
+      const item = this.visible()[this.focus];
+      if (item) this.jump(item);
     } else if (e.key === "Enter") {
       const item = this.visible()[this.focus];
       if (item) {
