@@ -5089,11 +5089,13 @@ export class App {
   // Neighbouring occlusions visible in a card's crop, drawn grey behind the
   // focused card. Only marks that actually overlap the shown crop count, and the
   // focused card is excluded. Highlights are skipped: they are annotations, not
-  // answers, so greying them would just add clutter. Requires a frame, because
-  // a frame-less card's band is page-wide and would pull in unrelated rows.
+  // answers, so greying them would just add clutter. This runs for every card,
+  // framed or not: an unpainted neighbour would show its answer through the page
+  // raster, and a page-wide band overlapping the neighbouring column is still
+  // another card's answer, so it must stay greyed too.
   private contextMarksForCard(id: string, crop: Span): Mark[] {
     const card = this.markById(id);
-    if (!card || !this.liveFrameIdOf(card)) return [];
+    if (!card) return [];
     // The card's own group members are its answer, painted in full by
     // marksForPlayerItem; greying them as "context" would double-draw them.
     const own = new Set(groupMembers(this.marks(), card).map((m) => m.id));
